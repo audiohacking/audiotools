@@ -15,6 +15,8 @@ import {
 } from "./presets";
 import { stripMetadata } from "./audio/metadata";
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
+import { changePitch, clampSemitones } from "./audio/pitch";
+import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
 import "./style.css";
 
 const PRIMARY_KEYS = new Set(["pitchSemitones", "speedFactor"]);
@@ -85,6 +87,8 @@ app.innerHTML = `
     <div class="tabs" role="tablist" aria-label="Tools">
       <button type="button" role="tab" id="tab-anonymize" aria-controls="panel-anonymize" aria-selected="true">Anonymize</button>
       <button type="button" role="tab" id="tab-strip" aria-controls="panel-strip" aria-selected="false">Strip metadata</button>
+      <button type="button" role="tab" id="tab-split" aria-controls="panel-split" aria-selected="false">Split stems</button>
+      <button type="button" role="tab" id="tab-pitch" aria-controls="panel-pitch" aria-selected="false">Pitch</button>
     </div>
   </header>
   <div id="panel-anonymize" role="tabpanel" aria-labelledby="tab-anonymize">
@@ -164,6 +168,74 @@ app.innerHTML = `
           <p><a id="strip-download" download>Download now</a></p>
         </section>
         <p class="fine">Other formats are saved as a WAV with no tags.</p>
+      </aside>
+    </div>
+  </div>
+  <div id="panel-split" role="tabpanel" aria-labelledby="tab-split" hidden>
+    <div class="workspace">
+      <div class="stage">
+        <div class="drop" id="split-drop" tabindex="0" role="button" aria-label="Choose an audio file to split">
+          <div>
+            <strong id="split-title">Drop a file here</strong>
+            <span class="muted" id="split-hint">Demucs splits the mix into stems. The audio stays on this computer.</span>
+          </div>
+          <span class="drop-action" id="split-action">Browse</span>
+        </div>
+        <input id="split-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        <p class="file-meta" id="split-meta"></p>
+        <div class="choices" id="split-layout" role="group" aria-label="Stem layout">
+          <button type="button" data-layout="four" aria-pressed="true">Four stems</button>
+          <button type="button" data-layout="pair" aria-pressed="false">Vocals and instrumental</button>
+        </div>
+        <p class="hint" id="split-layout-hint">Drums, bass, other, and vocals, each as its own file.</p>
+        <p class="note" id="split-capability" hidden></p>
+        <div class="actions">
+          <button class="primary" id="split-run" type="button" disabled>Split stems</button>
+          <button class="ghost" id="split-abort" type="button" hidden>Abort processing</button>
+        </div>
+        <section class="stems" id="split-stems" hidden></section>
+      </div>
+      <aside class="dock">
+        <p class="dock-idle" id="split-idle">Separated stems show up here.</p>
+        <div class="track" id="split-track" hidden><div id="split-bar"></div></div>
+        <p class="status" id="split-status" aria-live="polite"></p>
+        <p class="fine">First use downloads the Demucs model, about 289 MiB. Stems are 44.1 kHz WAV files.</p>
+      </aside>
+    </div>
+  </div>
+  <div id="panel-pitch" role="tabpanel" aria-labelledby="tab-pitch" hidden>
+    <div class="workspace">
+      <div class="stage">
+        <div class="drop" id="pitch-drop" tabindex="0" role="button" aria-label="Choose an audio file to pitch-shift">
+          <div>
+            <strong id="pitch-title">Drop a file here</strong>
+            <span class="muted" id="pitch-hint">Pitch moves. Length stays the same.</span>
+          </div>
+          <span class="drop-action" id="pitch-action">Browse</span>
+        </div>
+        <input id="pitch-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        <p class="file-meta" id="pitch-meta"></p>
+        <div class="choices" id="pitch-steps" role="group" aria-label="Semitone shortcuts"></div>
+        <label class="control pitch-amount">Semitones
+          <input id="pitch-semitones" type="number" min="-12" max="12" step="0.5" value="-2" />
+        </label>
+        <p class="hint">Negative lowers the pitch. The range is −12 to +12.</p>
+        <div class="actions">
+          <button class="primary" id="pitch-run" type="button" disabled>Shift pitch</button>
+          <button class="ghost" id="pitch-abort" type="button" hidden>Abort processing</button>
+        </div>
+      </div>
+      <aside class="dock">
+        <p class="dock-idle" id="pitch-idle">The pitched file shows up here.</p>
+        <div class="track" id="pitch-track" hidden><div id="pitch-bar"></div></div>
+        <p class="status" id="pitch-status" aria-live="polite"></p>
+        <section class="result" id="pitch-result" hidden>
+          <h2>Pitch shifted</h2>
+          <p id="pitch-summary"></p>
+          <audio id="pitch-player" controls></audio>
+          <p><a id="pitch-download" download>Download now</a></p>
+        </section>
+        <p class="fine">Saved as a WAV with no metadata.</p>
       </aside>
     </div>
   </div>
@@ -291,6 +363,8 @@ controls.addEventListener("click", (event) => {
 
 applyPreset("moderate");
 bindStrip();
+bindSplit();
+bindPitch();
 
 function byId(id: string): HTMLElement {
   const node = document.getElementById(id);
@@ -599,8 +673,12 @@ function showReady(message: { name: string; wav: ArrayBuffer; notes: string[]; l
 function bindStrip() {
   const tabAnonymize = byId("tab-anonymize");
   const tabStrip = byId("tab-strip");
+  const tabSplit = byId("tab-split");
+  const tabPitch = byId("tab-pitch");
   const panelAnonymize = byId("panel-anonymize");
   const panelStrip = byId("panel-strip");
+  const panelSplit = byId("panel-split");
+  const panelPitch = byId("panel-pitch");
   const stripDrop = byId("strip-drop");
   const stripTitle = byId("strip-title");
   const stripHint = byId("strip-hint");
@@ -616,15 +694,20 @@ function bindStrip() {
   const stripPlayer = byId("strip-player") as HTMLAudioElement;
   const stripDownload = byId("strip-download") as HTMLAnchorElement;
 
-  const showTab = (name: "anonymize" | "strip") => {
-    const anonymize = name === "anonymize";
-    panelAnonymize.hidden = !anonymize;
-    panelStrip.hidden = anonymize;
-    tabAnonymize.setAttribute("aria-selected", anonymize ? "true" : "false");
-    tabStrip.setAttribute("aria-selected", anonymize ? "false" : "true");
+  const showTab = (name: "anonymize" | "strip" | "split" | "pitch") => {
+    panelAnonymize.hidden = name !== "anonymize";
+    panelStrip.hidden = name !== "strip";
+    panelSplit.hidden = name !== "split";
+    panelPitch.hidden = name !== "pitch";
+    tabAnonymize.setAttribute("aria-selected", name === "anonymize" ? "true" : "false");
+    tabStrip.setAttribute("aria-selected", name === "strip" ? "true" : "false");
+    tabSplit.setAttribute("aria-selected", name === "split" ? "true" : "false");
+    tabPitch.setAttribute("aria-selected", name === "pitch" ? "true" : "false");
   };
   tabAnonymize.addEventListener("click", () => showTab("anonymize"));
   tabStrip.addEventListener("click", () => showTab("strip"));
+  tabSplit.addEventListener("click", () => showTab("split"));
+  tabPitch.addEventListener("click", () => showTab("pitch"));
 
   const choose = (next: File) => {
     const problem = fileProblem(next);
@@ -710,6 +793,472 @@ function bindStrip() {
       }
     });
   });
+}
+
+function bindSplit() {
+  const splitDrop = byId("split-drop");
+  const splitTitle = byId("split-title");
+  const splitHint = byId("split-hint");
+  const splitAction = byId("split-action");
+  const splitInput = byId("split-file") as HTMLInputElement;
+  const splitMeta = byId("split-meta");
+  const layoutRow = byId("split-layout");
+  const layoutHint = byId("split-layout-hint");
+  const splitCapability = byId("split-capability");
+  const splitButton = byId("split-run") as HTMLButtonElement;
+  const splitAbort = byId("split-abort") as HTMLButtonElement;
+  const splitStemsNode = byId("split-stems");
+  const splitIdle = byId("split-idle");
+  const splitTrack = byId("split-track");
+  const splitBar = byId("split-bar");
+  const splitStatus = byId("split-status");
+
+  let splitFile: File | null = null;
+  let layout: StemLayout = "four";
+  let splitWorker: Worker | null = null;
+  let splitAbortController: AbortController | null = null;
+  let splitJob = 0;
+  const stemUrls: string[] = [];
+
+  const blockReason = !capability.allowed
+    ? capability.reason?.includes("desktop")
+      ? "Stem splitting needs a desktop browser."
+      : capability.reason
+    : null;
+  if (blockReason) {
+    splitCapability.hidden = false;
+    splitCapability.textContent = blockReason;
+  }
+
+  const paintLayout = () => {
+    for (const button of layoutRow.querySelectorAll<HTMLButtonElement>("button")) {
+      button.setAttribute("aria-pressed", button.dataset.layout === layout ? "true" : "false");
+    }
+    layoutHint.textContent =
+      layout === "pair"
+        ? "Vocals on one file, and drums, bass, and other mixed back together on the other."
+        : "Drums, bass, other, and vocals, each as its own file.";
+  };
+
+  const setSplitBusy = (busy: boolean) => {
+    splitButton.disabled = busy || !splitFile || Boolean(blockReason);
+    splitAbort.hidden = !busy;
+    splitTrack.hidden = !busy;
+    for (const button of layoutRow.querySelectorAll("button")) (button as HTMLButtonElement).disabled = busy;
+  };
+
+  const clearStems = () => {
+    for (const url of stemUrls) URL.revokeObjectURL(url);
+    stemUrls.length = 0;
+    splitStemsNode.replaceChildren();
+    splitStemsNode.hidden = true;
+  };
+
+  const choose = (next: File) => {
+    const problem = fileProblem(next);
+    if (problem) {
+      splitFile = null;
+      splitButton.disabled = true;
+      splitMeta.textContent = problem;
+      splitMeta.className = "file-meta error";
+      splitDrop.classList.remove("ready");
+      splitTitle.textContent = "Drop a file here";
+      splitHint.textContent = "Demucs splits the mix into stems. The audio stays on this computer.";
+      splitAction.textContent = "Browse";
+      return;
+    }
+    splitFile = next;
+    splitButton.disabled = Boolean(blockReason);
+    splitDrop.classList.add("ready");
+    splitTitle.textContent = next.name;
+    splitHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
+    splitAction.textContent = "Change";
+    const warning = next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+    splitMeta.textContent = warning;
+    splitMeta.className = warning ? "file-meta warn" : "file-meta";
+  };
+
+  const showStems = (stems: SplitStem[], note: string) => {
+    clearStems();
+    for (const stem of stems) {
+      const url = URL.createObjectURL(new Blob([stem.wav], { type: "audio/wav" }));
+      stemUrls.push(url);
+      const card = document.createElement("article");
+      card.className = "stem";
+      const title = document.createElement("h3");
+      title.textContent = stem.label;
+      const player = document.createElement("audio");
+      player.controls = true;
+      player.src = url;
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = stem.fileName;
+      link.textContent = `Download ${stem.fileName}`;
+      card.append(title, player, link);
+      splitStemsNode.append(card);
+    }
+    const noteNode = document.createElement("p");
+    noteNode.className = "hint";
+    noteNode.textContent = note;
+    splitStemsNode.append(noteNode);
+    splitStemsNode.hidden = false;
+    splitIdle.hidden = true;
+    splitStatus.className = "status";
+    splitStatus.textContent = "Stems ready.";
+    splitBar.style.width = "100%";
+    setSplitBusy(false);
+  };
+
+  const fail = (message: string) => {
+    setSplitBusy(false);
+    splitStatus.className = "status error";
+    splitStatus.textContent = message;
+  };
+
+  const runOnMain = async (id: number) => {
+    if (!splitFile || id !== splitJob) return;
+    const signal = splitAbortController?.signal;
+    try {
+      const result = await splitStems({
+        fileName: splitFile.name,
+        bytes: await splitFile.arrayBuffer(),
+        layout,
+        signal,
+        onProgress: (progress) => {
+          if (id !== splitJob) return;
+          splitBar.style.width = `${Math.round(progress.fraction * 100)}%`;
+          splitStatus.textContent = progress.message;
+        },
+      });
+      if (id !== splitJob || signal?.aborted) return;
+      showStems(result.stems, result.note);
+    } catch (error) {
+      if (id !== splitJob || signal?.aborted) return;
+      fail(error instanceof Error ? error.message : "Could not split this file.");
+    }
+  };
+
+  splitDrop.addEventListener("click", () => splitInput.click());
+  splitDrop.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      splitInput.click();
+    }
+  });
+  splitDrop.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    splitDrop.classList.add("hot");
+  });
+  splitDrop.addEventListener("dragleave", () => splitDrop.classList.remove("hot"));
+  splitDrop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    splitDrop.classList.remove("hot");
+    const next = event.dataTransfer?.files?.[0];
+    if (next) choose(next);
+  });
+  splitInput.addEventListener("change", () => {
+    const next = splitInput.files?.[0];
+    if (next) choose(next);
+  });
+  layoutRow.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement) || (target.dataset.layout !== "four" && target.dataset.layout !== "pair")) return;
+    layout = target.dataset.layout;
+    paintLayout();
+  });
+
+  splitButton.addEventListener("click", () => {
+    if (!splitFile || blockReason) return;
+    const current = splitFile;
+    const currentLayout = layout;
+    clearStems();
+    splitIdle.hidden = true;
+    splitStatus.className = "status";
+    splitStatus.textContent = "Decoding";
+    splitBar.style.width = "0%";
+    setSplitBusy(true);
+    splitAbortController = new AbortController();
+    splitJob += 1;
+    const id = splitJob;
+    void current.arrayBuffer().then((buffer) => {
+      if (id !== splitJob) return;
+      splitWorker ??= new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+      splitWorker.onmessage = (event: MessageEvent) => {
+        const message = event.data as {
+          id: number;
+          type: string;
+          progress?: { message: string; fraction: number };
+          stems?: SplitStem[];
+          note?: string;
+          error?: { message: string };
+        };
+        if (message.id !== id) return;
+        if (message.type === "fallback-main") {
+          void runOnMain(id);
+          return;
+        }
+        if (message.type === "progress" && message.progress) {
+          splitBar.style.width = `${Math.round(message.progress.fraction * 100)}%`;
+          splitStatus.textContent = message.progress.message;
+          return;
+        }
+        if (message.type === "aborted") {
+          setSplitBusy(false);
+          splitStatus.textContent = "Processing aborted.";
+          return;
+        }
+        if (message.type === "error") {
+          fail(message.error?.message ?? "Could not split this file.");
+          return;
+        }
+        if (message.type === "split-complete" && message.stems) {
+          showStems(message.stems, message.note ?? "");
+        }
+      };
+      const copy = buffer.slice(0);
+      splitWorker.postMessage(
+        { id, task: "split", fileName: current.name, fileBuffer: copy, layout: currentLayout },
+        [copy],
+      );
+    });
+  });
+
+  splitAbort.addEventListener("click", () => {
+    splitAbortController?.abort();
+    splitWorker?.postMessage({ id: splitJob, command: "abort" });
+    splitJob += 1;
+    setSplitBusy(false);
+    splitStatus.textContent = "Processing aborted.";
+  });
+
+  paintLayout();
+  setSplitBusy(false);
+}
+
+function bindPitch() {
+  const pitchDrop = byId("pitch-drop");
+  const pitchTitle = byId("pitch-title");
+  const pitchHint = byId("pitch-hint");
+  const pitchAction = byId("pitch-action");
+  const pitchInput = byId("pitch-file") as HTMLInputElement;
+  const pitchMeta = byId("pitch-meta");
+  const stepRow = byId("pitch-steps");
+  const semitoneInput = byId("pitch-semitones") as HTMLInputElement;
+  const pitchButton = byId("pitch-run") as HTMLButtonElement;
+  const pitchAbort = byId("pitch-abort") as HTMLButtonElement;
+  const pitchIdle = byId("pitch-idle");
+  const pitchTrack = byId("pitch-track");
+  const pitchBar = byId("pitch-bar");
+  const pitchStatus = byId("pitch-status");
+  const pitchResult = byId("pitch-result");
+  const pitchSummary = byId("pitch-summary");
+  const pitchPlayer = byId("pitch-player") as HTMLAudioElement;
+  const pitchDownload = byId("pitch-download") as HTMLAnchorElement;
+
+  const steps = [-4, -2, -1, 1, 2, 4];
+  let pitchFile: File | null = null;
+  let pitchWorker: Worker | null = null;
+  let pitchAbortController: AbortController | null = null;
+  let pitchJob = 0;
+  let pitchUrl: string | null = null;
+
+  const paintSteps = () => {
+    const current = clampSemitones(Number(semitoneInput.value));
+    for (const button of stepRow.querySelectorAll<HTMLButtonElement>("button")) {
+      button.setAttribute("aria-pressed", Number(button.dataset.step) === current ? "true" : "false");
+    }
+  };
+
+  for (const step of steps) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.step = String(step);
+    button.textContent = step > 0 ? `+${step}` : String(step);
+    button.addEventListener("click", () => {
+      semitoneInput.value = String(step);
+      paintSteps();
+    });
+    stepRow.append(button);
+  }
+
+  const setPitchBusy = (busy: boolean) => {
+    pitchButton.disabled = busy || !pitchFile;
+    pitchAbort.hidden = !busy;
+    pitchTrack.hidden = !busy;
+    semitoneInput.disabled = busy;
+    for (const button of stepRow.querySelectorAll("button")) (button as HTMLButtonElement).disabled = busy;
+  };
+
+  const choose = (next: File) => {
+    const problem = fileProblem(next);
+    if (problem) {
+      pitchFile = null;
+      pitchButton.disabled = true;
+      pitchMeta.textContent = problem;
+      pitchMeta.className = "file-meta error";
+      pitchDrop.classList.remove("ready");
+      pitchTitle.textContent = "Drop a file here";
+      pitchHint.textContent = "Pitch moves. Length stays the same.";
+      pitchAction.textContent = "Browse";
+      return;
+    }
+    pitchFile = next;
+    pitchButton.disabled = false;
+    pitchDrop.classList.add("ready");
+    pitchTitle.textContent = next.name;
+    pitchHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
+    pitchAction.textContent = "Change";
+    const warning = next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+    pitchMeta.textContent = warning;
+    pitchMeta.className = warning ? "file-meta warn" : "file-meta";
+  };
+
+  const showPitch = (result: { name: string; wav: ArrayBuffer; duration: number; sampleRate: number }) => {
+    if (pitchUrl) URL.revokeObjectURL(pitchUrl);
+    pitchUrl = URL.createObjectURL(new Blob([result.wav], { type: "audio/wav" }));
+    pitchPlayer.src = pitchUrl;
+    pitchDownload.href = pitchUrl;
+    pitchDownload.download = result.name;
+    pitchDownload.textContent = `Download now · ${result.name}`;
+    const semitones = clampSemitones(Number(semitoneInput.value));
+    const direction = semitones === 0 ? "unchanged" : `${semitones > 0 ? "+" : ""}${semitones} semitones`;
+    pitchSummary.textContent = `${direction}. ${result.duration.toFixed(2)} s at ${result.sampleRate} Hz.`;
+    pitchResult.hidden = false;
+    pitchIdle.hidden = true;
+    pitchStatus.className = "status";
+    pitchStatus.textContent = "Pitch shifted.";
+    pitchBar.style.width = "100%";
+    setPitchBusy(false);
+    void pitchPlayer.play().catch(() => {});
+  };
+
+  const fail = (message: string) => {
+    setPitchBusy(false);
+    pitchStatus.className = "status error";
+    pitchStatus.textContent = message;
+  };
+
+  const runOnMain = async (id: number) => {
+    if (!pitchFile || id !== pitchJob) return;
+    const signal = pitchAbortController?.signal;
+    try {
+      const result = await changePitch({
+        fileName: pitchFile.name,
+        bytes: await pitchFile.arrayBuffer(),
+        semitones: clampSemitones(Number(semitoneInput.value)),
+        signal,
+        onProgress: (progress) => {
+          if (id !== pitchJob) return;
+          pitchBar.style.width = `${Math.round(progress.fraction * 100)}%`;
+          pitchStatus.textContent = progress.message;
+        },
+      });
+      if (id !== pitchJob || signal?.aborted) return;
+      showPitch({ name: result.fileName, wav: result.wav, duration: result.duration, sampleRate: result.sampleRate });
+    } catch (error) {
+      if (id !== pitchJob || signal?.aborted) return;
+      fail(error instanceof Error ? error.message : "Could not shift this file.");
+    }
+  };
+
+  pitchDrop.addEventListener("click", () => pitchInput.click());
+  pitchDrop.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      pitchInput.click();
+    }
+  });
+  pitchDrop.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    pitchDrop.classList.add("hot");
+  });
+  pitchDrop.addEventListener("dragleave", () => pitchDrop.classList.remove("hot"));
+  pitchDrop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    pitchDrop.classList.remove("hot");
+    const next = event.dataTransfer?.files?.[0];
+    if (next) choose(next);
+  });
+  pitchInput.addEventListener("change", () => {
+    const next = pitchInput.files?.[0];
+    if (next) choose(next);
+  });
+  semitoneInput.addEventListener("input", paintSteps);
+  semitoneInput.addEventListener("change", () => {
+    semitoneInput.value = String(clampSemitones(Number(semitoneInput.value)));
+    paintSteps();
+  });
+
+  pitchButton.addEventListener("click", () => {
+    if (!pitchFile) return;
+    const current = pitchFile;
+    const semitones = clampSemitones(Number(semitoneInput.value));
+    semitoneInput.value = String(semitones);
+    pitchResult.hidden = true;
+    pitchIdle.hidden = true;
+    pitchStatus.className = "status";
+    pitchStatus.textContent = "Decoding";
+    pitchBar.style.width = "0%";
+    setPitchBusy(true);
+    pitchAbortController = new AbortController();
+    pitchJob += 1;
+    const id = pitchJob;
+    void current.arrayBuffer().then((buffer) => {
+      if (id !== pitchJob) return;
+      pitchWorker ??= new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+      pitchWorker.onmessage = (event: MessageEvent) => {
+        const message = event.data as {
+          id: number;
+          type: string;
+          progress?: { message: string; fraction: number };
+          name?: string;
+          wav?: ArrayBuffer;
+          duration?: number;
+          sampleRate?: number;
+          error?: { message: string };
+        };
+        if (message.id !== id) return;
+        if (message.type === "fallback-main") {
+          void runOnMain(id);
+          return;
+        }
+        if (message.type === "progress" && message.progress) {
+          pitchBar.style.width = `${Math.round(message.progress.fraction * 100)}%`;
+          pitchStatus.textContent = message.progress.message;
+          return;
+        }
+        if (message.type === "aborted") {
+          setPitchBusy(false);
+          pitchStatus.textContent = "Processing aborted.";
+          return;
+        }
+        if (message.type === "error") {
+          fail(message.error?.message ?? "Could not shift this file.");
+          return;
+        }
+        if (message.type === "pitch-complete" && message.wav && message.name) {
+          showPitch({
+            name: message.name,
+            wav: message.wav,
+            duration: message.duration ?? 0,
+            sampleRate: message.sampleRate ?? 0,
+          });
+        }
+      };
+      const copy = buffer.slice(0);
+      pitchWorker.postMessage({ id, task: "pitch", fileName: current.name, fileBuffer: copy, semitones }, [copy]);
+    });
+  });
+
+  pitchAbort.addEventListener("click", () => {
+    pitchAbortController?.abort();
+    pitchWorker?.postMessage({ id: pitchJob, command: "abort" });
+    pitchJob += 1;
+    setPitchBusy(false);
+    pitchStatus.textContent = "Processing aborted.";
+  });
+
+  paintSteps();
 }
 
 function fileProblem(next: File): string | null {

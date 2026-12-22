@@ -24,6 +24,14 @@ export interface SeparatedStems {
   vocals: Float32Array[] | null;
 }
 
+export const STEM_ORDER = ["drums", "bass", "other", "vocals"] as const;
+export type StemName = (typeof STEM_ORDER)[number];
+
+export interface SeparatedSources {
+  sampleRate: number;
+  stems: Record<StemName, Float32Array[]>;
+}
+
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
 }
@@ -250,7 +258,32 @@ function asStereo(planes: Float32Array[]): Float32Array[] {
 }
 
 export async function separate(channels: Float32Array[], sampleRate: number, progress: SeparateProgress = {}): Promise<SeparatedStems> {
-  const { onModelProgress, onChunkProgress, yieldFrame = async () => {}, signal, needsVocals = true } = progress;
+  const sources = await separateSources(channels, sampleRate, progress);
+  const instrumental = sumStemChannels([sources.stems.drums, sources.stems.bass, sources.stems.other]);
+  return {
+    sampleRate: sources.sampleRate,
+    instrumental,
+    vocals: progress.needsVocals === false ? null : sources.stems.vocals,
+  };
+}
+
+export function sumStemChannels(parts: Float32Array[][]): Float32Array[] {
+  const frames = parts[0]?.[0]?.length ?? 0;
+  const mixed = [new Float32Array(frames), new Float32Array(frames)];
+  for (const part of parts) {
+    for (let channel = 0; channel < 2; channel += 1) {
+      const source = part[channel] ?? part[0];
+      if (!source) continue;
+      const target = mixed[channel];
+      const count = Math.min(target.length, source.length);
+      for (let index = 0; index < count; index += 1) target[index] += source[index];
+    }
+  }
+  return mixed;
+}
+
+export async function separateSources(channels: Float32Array[], sampleRate: number, progress: SeparateProgress = {}): Promise<SeparatedSources> {
+  const { onModelProgress, onChunkProgress, yieldFrame = async () => {}, signal } = progress;
   throwIfAborted(signal);
   const ort = await loadOrt();
   const model = await loadDemucsModel(signal, onModelProgress);
@@ -279,8 +312,9 @@ export async function separate(channels: Float32Array[], sampleRate: number, pro
     const stride = DEMUCS_CHUNK - DEMUCS_OVERLAP;
     if (stride <= 0) throw new RangeError("Demucs overlap must be smaller than its chunk.");
     const chunkCount = Math.max(1, Math.ceil((frames - DEMUCS_OVERLAP) / stride));
-    const instrumental = [new Float32Array(frames), new Float32Array(frames)];
-    const vocals = needsVocals ? [new Float32Array(frames), new Float32Array(frames)] : null;
+    const stems = Object.fromEntries(
+      STEM_ORDER.map((name) => [name, [new Float32Array(frames), new Float32Array(frames)]]),
+    ) as Record<StemName, Float32Array[]>;
     const inputName = session.inputNames?.[0] ?? "mix";
     for (let index = 0; index < chunkCount; index += 1) {
       throwIfAborted(signal);
@@ -298,10 +332,9 @@ export async function separate(channels: Float32Array[], sampleRate: number, pro
         const fadeIn = index === 0 ? 0 : DEMUCS_OVERLAP;
         const fadeOut = index === chunkCount - 1 ? 0 : DEMUCS_OVERLAP;
         const count = Math.min(DEMUCS_CHUNK, frames - offset);
-        if (parsed.sources[0]) addCrossfade(instrumental, asStereo(parsed.sources[0]), offset, count, fadeIn, fadeOut);
-        if (parsed.sources[1]) addCrossfade(instrumental, asStereo(parsed.sources[1]), offset, count, fadeIn, fadeOut);
-        if (parsed.sources[2]) addCrossfade(instrumental, asStereo(parsed.sources[2]), offset, count, fadeIn, fadeOut);
-        if (vocals && parsed.sources[3]) addCrossfade(vocals, asStereo(parsed.sources[3]), offset, count, fadeIn, fadeOut);
+        STEM_ORDER.forEach((name, source) => {
+          if (parsed.sources[source]) addCrossfade(stems[name], asStereo(parsed.sources[source]), offset, count, fadeIn, fadeOut);
+        });
       } finally {
         tensor.dispose();
         if (outputs) Object.values(outputs).forEach((item) => item.dispose());
@@ -310,7 +343,7 @@ export async function separate(channels: Float32Array[], sampleRate: number, pro
       await yieldFrame();
       throwIfAborted(signal);
     }
-    return { sampleRate: DEMUCS_RATE, instrumental, vocals };
+    return { sampleRate: DEMUCS_RATE, stems };
   } finally {
     await session.release();
   }
