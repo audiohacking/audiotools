@@ -17,6 +17,7 @@ import { stripMetadata } from "./audio/metadata";
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
+import { downloadYoutubeAudio } from "./audio/youtube";
 import "./style.css";
 
 const PRIMARY_KEYS = new Set(["pitchSemitones", "speedFactor"]);
@@ -89,6 +90,7 @@ app.innerHTML = `
       <button type="button" role="tab" id="tab-strip" aria-controls="panel-strip" aria-selected="false">Strip metadata</button>
       <button type="button" role="tab" id="tab-split" aria-controls="panel-split" aria-selected="false">Split stems</button>
       <button type="button" role="tab" id="tab-pitch" aria-controls="panel-pitch" aria-selected="false">Pitch</button>
+      <button type="button" role="tab" id="tab-download" aria-controls="panel-download" aria-selected="false">YT audio</button>
     </div>
   </header>
   <div id="panel-anonymize" role="tabpanel" aria-labelledby="tab-anonymize">
@@ -102,6 +104,7 @@ app.innerHTML = `
           <span class="drop-action" id="drop-action">Browse</span>
         </div>
         <input id="file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        ${youtubeSource("anonymize")}
         <p class="file-meta" id="file-meta"></p>
         <div class="presets" id="presets" role="radiogroup" aria-label="Preset"></div>
         <p class="copy" id="preset-copy"></p>
@@ -152,6 +155,7 @@ app.innerHTML = `
           <span class="drop-action" id="strip-action">Browse</span>
         </div>
         <input id="strip-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        ${youtubeSource("strip")}
         <p class="file-meta" id="strip-meta"></p>
         <div class="actions">
           <button class="primary" id="strip-run" type="button" disabled>Strip metadata</button>
@@ -182,6 +186,7 @@ app.innerHTML = `
           <span class="drop-action" id="split-action">Browse</span>
         </div>
         <input id="split-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        ${youtubeSource("split")}
         <p class="file-meta" id="split-meta"></p>
         <div class="choices" id="split-layout" role="group" aria-label="Stem layout">
           <button type="button" data-layout="four" aria-pressed="true">Four stems</button>
@@ -214,6 +219,7 @@ app.innerHTML = `
           <span class="drop-action" id="pitch-action">Browse</span>
         </div>
         <input id="pitch-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        ${youtubeSource("pitch")}
         <p class="file-meta" id="pitch-meta"></p>
         <div class="choices" id="pitch-steps" role="group" aria-label="Semitone shortcuts"></div>
         <label class="control pitch-amount">Semitones
@@ -236,6 +242,32 @@ app.innerHTML = `
           <p><a id="pitch-download" download>Download now</a></p>
         </section>
         <p class="fine">Saved as a WAV with no metadata.</p>
+      </aside>
+    </div>
+  </div>
+  <div id="panel-download" role="tabpanel" aria-labelledby="tab-download" hidden>
+    <div class="workspace">
+      <div class="stage">
+        <label class="control url-field">YouTube link
+          <input id="download-url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" />
+        </label>
+        <p class="hint">Fetches the best audio stream through a public Invidious instance. The file stays in this browser.</p>
+        <div class="actions">
+          <button class="primary" id="download-run" type="button">Fetch audio</button>
+          <button class="ghost" id="download-abort" type="button" hidden>Abort processing</button>
+        </div>
+      </div>
+      <aside class="dock">
+        <p class="dock-idle" id="download-idle">The fetched audio shows up here.</p>
+        <div class="track" id="download-track" hidden><div id="download-bar"></div></div>
+        <p class="status" id="download-status" aria-live="polite"></p>
+        <section class="result" id="download-result" hidden>
+          <h2>Audio ready</h2>
+          <p id="download-summary"></p>
+          <audio id="download-player" controls></audio>
+          <p><a id="download-file" download>Download now</a></p>
+        </section>
+        <p class="fine">Public fetch services break often. If this fails, try again later.</p>
       </aside>
     </div>
   </div>
@@ -362,9 +394,11 @@ controls.addEventListener("click", (event) => {
 });
 
 applyPreset("moderate");
+bindYoutubeSource("anonymize", chooseFile);
 bindStrip();
 bindSplit();
 bindPitch();
+bindDownload();
 
 function byId(id: string): HTMLElement {
   const node = document.getElementById(id);
@@ -675,10 +709,12 @@ function bindStrip() {
   const tabStrip = byId("tab-strip");
   const tabSplit = byId("tab-split");
   const tabPitch = byId("tab-pitch");
+  const tabDownload = byId("tab-download");
   const panelAnonymize = byId("panel-anonymize");
   const panelStrip = byId("panel-strip");
   const panelSplit = byId("panel-split");
   const panelPitch = byId("panel-pitch");
+  const panelDownload = byId("panel-download");
   const stripDrop = byId("strip-drop");
   const stripTitle = byId("strip-title");
   const stripHint = byId("strip-hint");
@@ -694,20 +730,23 @@ function bindStrip() {
   const stripPlayer = byId("strip-player") as HTMLAudioElement;
   const stripDownload = byId("strip-download") as HTMLAnchorElement;
 
-  const showTab = (name: "anonymize" | "strip" | "split" | "pitch") => {
+  const showTab = (name: "anonymize" | "strip" | "split" | "pitch" | "download") => {
     panelAnonymize.hidden = name !== "anonymize";
     panelStrip.hidden = name !== "strip";
     panelSplit.hidden = name !== "split";
     panelPitch.hidden = name !== "pitch";
+    panelDownload.hidden = name !== "download";
     tabAnonymize.setAttribute("aria-selected", name === "anonymize" ? "true" : "false");
     tabStrip.setAttribute("aria-selected", name === "strip" ? "true" : "false");
     tabSplit.setAttribute("aria-selected", name === "split" ? "true" : "false");
     tabPitch.setAttribute("aria-selected", name === "pitch" ? "true" : "false");
+    tabDownload.setAttribute("aria-selected", name === "download" ? "true" : "false");
   };
   tabAnonymize.addEventListener("click", () => showTab("anonymize"));
   tabStrip.addEventListener("click", () => showTab("strip"));
   tabSplit.addEventListener("click", () => showTab("split"));
   tabPitch.addEventListener("click", () => showTab("pitch"));
+  tabDownload.addEventListener("click", () => showTab("download"));
 
   const choose = (next: File) => {
     const problem = fileProblem(next);
@@ -755,6 +794,7 @@ function bindStrip() {
     const next = stripInput.files?.[0];
     if (next) choose(next);
   });
+  bindYoutubeSource("strip", choose);
 
   stripButton.addEventListener("click", () => {
     if (!stripFile) return;
@@ -960,6 +1000,7 @@ function bindSplit() {
     const next = splitInput.files?.[0];
     if (next) choose(next);
   });
+  bindYoutubeSource("split", choose);
   layoutRow.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLButtonElement) || (target.dataset.layout !== "four" && target.dataset.layout !== "pair")) return;
@@ -1183,6 +1224,7 @@ function bindPitch() {
     const next = pitchInput.files?.[0];
     if (next) choose(next);
   });
+  bindYoutubeSource("pitch", choose);
   semitoneInput.addEventListener("input", paintSteps);
   semitoneInput.addEventListener("change", () => {
     semitoneInput.value = String(clampSemitones(Number(semitoneInput.value)));
@@ -1259,6 +1301,202 @@ function bindPitch() {
   });
 
   paintSteps();
+}
+
+function youtubeSource(prefix: string): string {
+  return `<div class="yt-source">
+          <p class="hint">Or paste a YouTube link</p>
+          <div class="yt-row">
+            <input id="${prefix}-yt-url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" />
+            <button class="ghost" id="${prefix}-yt-run" type="button">Fetch audio</button>
+            <button class="ghost" id="${prefix}-yt-abort" type="button" hidden>Abort</button>
+          </div>
+          <p class="status" id="${prefix}-yt-status" aria-live="polite"></p>
+        </div>`;
+}
+
+function bindYoutubeSource(prefix: string, onFile: (file: File) => void) {
+  const urlInput = byId(`${prefix}-yt-url`) as HTMLInputElement;
+  const runButton = byId(`${prefix}-yt-run`) as HTMLButtonElement;
+  const abortButton = byId(`${prefix}-yt-abort`) as HTMLButtonElement;
+  const status = byId(`${prefix}-yt-status`);
+
+  let job = 0;
+  let abortController: AbortController | null = null;
+
+  const setBusy = (busy: boolean) => {
+    runButton.disabled = busy;
+    abortButton.hidden = !busy;
+    urlInput.disabled = busy;
+  };
+
+  const start = () => {
+    const input = urlInput.value.trim();
+    if (!input) {
+      status.textContent = "Paste a YouTube video link.";
+      status.className = "status error";
+      return;
+    }
+    abortController?.abort();
+    abortController = new AbortController();
+    job += 1;
+    const id = job;
+    status.className = "status";
+    status.textContent = "Looking up the video";
+    setBusy(true);
+    void downloadYoutubeAudio({
+      input,
+      signal: abortController.signal,
+      onProgress: (progress) => {
+        if (id !== job) return;
+        status.textContent = progress.message;
+      },
+    })
+      .then((audio) => {
+        if (id !== job) return;
+        const file = new File([audio.bytes], audio.fileName, { type: audio.mimeType || "audio/mp4" });
+        onFile(file);
+        status.textContent = audio.fromCache ? `Loaded ${audio.title} from cache.` : `Loaded ${audio.title}.`;
+        status.className = "status";
+        setBusy(false);
+      })
+      .catch((error: unknown) => {
+        if (id !== job) return;
+        setBusy(false);
+        if (error instanceof DOMException && error.name === "AbortError") {
+          status.textContent = "Fetch aborted.";
+          status.className = "status";
+          return;
+        }
+        status.textContent = error instanceof Error ? error.message : "Could not fetch this video.";
+        status.className = "status error";
+      });
+  };
+
+  runButton.addEventListener("click", start);
+  urlInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      start();
+    }
+  });
+  abortButton.addEventListener("click", () => {
+    abortController?.abort();
+    job += 1;
+    setBusy(false);
+    status.textContent = "Fetch aborted.";
+    status.className = "status";
+  });
+}
+
+function bindDownload() {
+  const urlInput = byId("download-url") as HTMLInputElement;
+  const runButton = byId("download-run") as HTMLButtonElement;
+  const abortButton = byId("download-abort") as HTMLButtonElement;
+  const idle = byId("download-idle");
+  const track = byId("download-track");
+  const bar = byId("download-bar");
+  const status = byId("download-status");
+  const result = byId("download-result");
+  const summary = byId("download-summary");
+  const player = byId("download-player") as HTMLAudioElement;
+  const download = byId("download-file") as HTMLAnchorElement;
+
+  let job = 0;
+  let abortController: AbortController | null = null;
+  let objectUrl: string | null = null;
+
+  const setBusy = (busy: boolean) => {
+    runButton.disabled = busy;
+    abortButton.hidden = !busy;
+    track.hidden = !busy;
+    urlInput.disabled = busy;
+  };
+
+  const fail = (message: string) => {
+    setBusy(false);
+    idle.hidden = false;
+    result.hidden = true;
+    status.textContent = message;
+    status.className = "status error";
+  };
+
+  const show = (fileName: string, bytes: ArrayBuffer, mimeType: string, title: string, fromCache: boolean, instance: string) => {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    const blob = new Blob([bytes], { type: mimeType });
+    objectUrl = URL.createObjectURL(blob);
+    player.src = objectUrl;
+    download.href = objectUrl;
+    download.download = fileName;
+    download.textContent = `Download now · ${fileName}`;
+    summary.textContent = fromCache
+      ? `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · from this browser’s cache`
+      : `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · via ${instance}`;
+    result.hidden = false;
+    idle.hidden = true;
+    status.textContent = fromCache ? "Loaded from cache." : "Audio ready.";
+    status.className = "status";
+    setBusy(false);
+    void player.play().catch(() => {});
+  };
+
+  const start = () => {
+    const input = urlInput.value.trim();
+    if (!input) {
+      fail("Paste a YouTube video link.");
+      return;
+    }
+    abortController?.abort();
+    abortController = new AbortController();
+    job += 1;
+    const id = job;
+    result.hidden = true;
+    idle.hidden = true;
+    status.className = "status";
+    status.textContent = "Looking up the video";
+    bar.style.width = "0%";
+    setBusy(true);
+    void downloadYoutubeAudio({
+      input,
+      signal: abortController.signal,
+      onProgress: (progress) => {
+        if (id !== job) return;
+        bar.style.width = `${Math.round(progress.fraction * 100)}%`;
+        status.textContent = progress.message;
+      },
+    })
+      .then((audio) => {
+        if (id !== job) return;
+        show(audio.fileName, audio.bytes, audio.mimeType, audio.title, audio.fromCache, audio.instance);
+      })
+      .catch((error: unknown) => {
+        if (id !== job) return;
+        if (error instanceof DOMException && error.name === "AbortError") {
+          setBusy(false);
+          idle.hidden = false;
+          status.textContent = "Fetch aborted.";
+          status.className = "status";
+          return;
+        }
+        fail(error instanceof Error ? error.message : "Could not fetch this video.");
+      });
+  };
+
+  runButton.addEventListener("click", start);
+  urlInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      start();
+    }
+  });
+  abortButton.addEventListener("click", () => {
+    abortController?.abort();
+    job += 1;
+    setBusy(false);
+    idle.hidden = false;
+    status.textContent = "Fetch aborted.";
+    status.className = "status";
+  });
 }
 
 function fileProblem(next: File): string | null {
