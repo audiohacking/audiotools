@@ -30,7 +30,7 @@ import { paintCompare, type CompareSection, type DetectSection } from "./audio/r
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
-import { downloadYoutubeAudio } from "./audio/youtube";
+import { downloadYoutube, downloadYoutubeAudio, lookupYoutube, parseYoutubeId, type YoutubeKind, type YoutubeListing } from "./audio/youtube";
 import { installDevApi, localDevHost } from "./dev-api";
 import { linkComparePlayers, mountWavePlayer, toggleVisiblePlayback } from "./audio/wave-player";
 import "./style.css";
@@ -323,15 +323,23 @@ app.innerHTML = `
         <label class="control url-field">YouTube link
           <input id="download-url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" />
         </label>
+        <div class="choices" id="download-kind" role="group" aria-label="Download type">
+          <button type="button" data-kind="audio" aria-pressed="true">Audio</button>
+          <button type="button" data-kind="video" aria-pressed="false">Video</button>
+        </div>
+        <label class="control url-field">Quality
+          <select id="download-quality" disabled></select>
+        </label>
         <div class="actions">
           <button class="primary" id="download-run" type="button">Fetch audio</button>
           <button class="ghost" id="download-abort" type="button" hidden>Abort processing</button>
         </div>
         <div id="download-player" class="wave-player" hidden></div>
+        <video id="download-video" class="yt-video" controls playsinline hidden></video>
         <div class="track" id="download-track" hidden><div id="download-bar"></div></div>
         <p class="status" id="download-status" aria-live="polite"></p>
         <section class="result" id="download-result" hidden>
-          <h2>Audio ready</h2>
+          <h2 id="download-result-title">Audio ready</h2>
           <p id="download-summary"></p>
           <p><a id="download-file" download>Download now</a></p>
         </section>
@@ -2100,57 +2108,144 @@ function bindYoutubeSource(prefix: string, onFile: (file: File) => void) {
 
 function bindDownload() {
   const urlInput = byId("download-url") as HTMLInputElement;
+  const kindRow = byId("download-kind");
+  const qualitySelect = byId("download-quality") as HTMLSelectElement;
   const runButton = byId("download-run") as HTMLButtonElement;
   const abortButton = byId("download-abort") as HTMLButtonElement;
   const track = byId("download-track");
   const bar = byId("download-bar");
   const status = byId("download-status");
   const result = byId("download-result");
+  const resultTitle = byId("download-result-title");
   const summary = byId("download-summary");
   const player = mountWavePlayer(byId("download-player"));
+  const video = byId("download-video") as HTMLVideoElement;
   const download = byId("download-file") as HTMLAnchorElement;
 
   let job = 0;
   let abortController: AbortController | null = null;
   let objectUrl: string | null = null;
+  let kind: YoutubeKind = "audio";
+  let listing: YoutubeListing | null = null;
+  let lookupTimer = 0;
+
+  const optionsFor = (next: YoutubeKind) => (next === "video" ? listing?.video : listing?.audio) ?? [];
+
+  const paintKind = () => {
+    for (const button of kindRow.querySelectorAll<HTMLButtonElement>("button")) {
+      button.setAttribute("aria-pressed", button.dataset.kind === kind ? "true" : "false");
+    }
+    runButton.textContent = kind === "video" ? "Fetch video" : "Fetch audio";
+    const options = optionsFor(kind);
+    const previous = qualitySelect.value;
+    qualitySelect.replaceChildren();
+    for (const option of options) {
+      const node = document.createElement("option");
+      node.value = option.id;
+      node.textContent = option.bytes > 0 ? `${option.label} · ${formatChoiceSize(option.bytes)}` : option.label;
+      qualitySelect.append(node);
+    }
+    if (options.some((option) => option.id === previous)) qualitySelect.value = previous;
+    qualitySelect.disabled = options.length === 0;
+  };
 
   const setBusy = (busy: boolean) => {
     runButton.disabled = busy;
     abortButton.hidden = !busy;
     track.hidden = !busy;
     urlInput.disabled = busy;
+    qualitySelect.disabled = busy || optionsFor(kind).length === 0;
+    for (const button of kindRow.querySelectorAll<HTMLButtonElement>("button")) button.disabled = busy;
+  };
+
+  const clearPreview = () => {
+    result.hidden = true;
+    player.host.hidden = true;
+    player.pause();
+    video.pause();
+    video.removeAttribute("src");
+    video.hidden = true;
   };
 
   const fail = (message: string) => {
     setBusy(false);
-    result.hidden = true;
-    player.host.hidden = true;
-    player.pause();
+    clearPreview();
     status.textContent = message;
     status.className = "status error";
   };
 
-  const show = (fileName: string, bytes: ArrayBuffer, mimeType: string, title: string, fromCache: boolean, instance: string) => {
+  const show = (media: { fileName: string; bytes: ArrayBuffer; mimeType: string; title: string; fromCache: boolean; instance: string; kind: YoutubeKind; quality: string }) => {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
-    const blob = new Blob([bytes], { type: mimeType });
+    const blob = new Blob([media.bytes], { type: media.mimeType });
     objectUrl = URL.createObjectURL(blob);
     download.href = objectUrl;
-    download.download = fileName;
-    download.textContent = `Download now · ${fileName}`;
-    summary.textContent = fromCache
-      ? `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · from this browser’s cache`
-      : `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · via ${instance}`;
+    download.download = media.fileName;
+    download.textContent = `Download now · ${media.fileName}`;
+    const size = `${(media.bytes.byteLength / (1024 * 1024)).toFixed(1)} MB`;
+    summary.textContent = media.fromCache
+      ? `${media.title} · ${media.quality} · ${size} · from this browser’s cache`
+      : `${media.title} · ${media.quality} · ${size} · via ${media.instance}`;
+    resultTitle.textContent = media.kind === "video" ? "Video ready" : "Audio ready";
     result.hidden = false;
-    player.host.hidden = false;
-    status.textContent = fromCache ? "Loaded from cache." : "Audio ready.";
+    if (media.kind === "video") {
+      player.host.hidden = true;
+      player.pause();
+      video.src = objectUrl;
+      video.hidden = false;
+    } else {
+      video.pause();
+      video.hidden = true;
+      player.host.hidden = false;
+      void player.load(objectUrl).catch(() => {});
+    }
+    status.textContent = media.fromCache ? "Loaded from cache." : media.kind === "video" ? "Video ready." : "Audio ready.";
     status.className = "status";
     setBusy(false);
-    void player.load(objectUrl).catch(() => {});
+  };
+
+  const lookup = () => {
+    const input = urlInput.value.trim();
+    listing = null;
+    paintKind();
+    if (!input) {
+      status.textContent = "";
+      status.className = "status";
+      return;
+    }
+    if (!parseYoutubeId(input)) {
+      status.textContent = "Paste a YouTube video link.";
+      status.className = "status error";
+      return;
+    }
+    abortController?.abort();
+    abortController = new AbortController();
+    const id = ++job;
+    status.className = "status";
+    status.textContent = "Looking up available audio and video";
+    void lookupYoutube(input, abortController.signal)
+      .then((next) => {
+        if (id !== job) return;
+        listing = next;
+        paintKind();
+        const count = optionsFor(kind).length;
+        status.textContent = count > 0 ? `${next.title} · ${count} ${kind} option${count === 1 ? "" : "s"}` : `No ${kind} options for this link.`;
+        status.className = count > 0 ? "status" : "status error";
+      })
+      .catch((error: unknown) => {
+        if (id !== job) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        listing = null;
+        paintKind();
+        status.textContent = error instanceof Error ? error.message : "Could not look up this video.";
+        status.className = "status error";
+      });
   };
 
   const start = () => {
     const input = urlInput.value.trim();
-    if (!input) {
+    if (!parseYoutubeId(input)) {
+      listing = null;
+      paintKind();
       fail("Paste a YouTube video link.");
       return;
     }
@@ -2158,15 +2253,15 @@ function bindDownload() {
     abortController = new AbortController();
     job += 1;
     const id = job;
-    result.hidden = true;
-    player.host.hidden = true;
-    player.pause();
+    clearPreview();
     status.className = "status";
     status.textContent = "Looking up the video";
     bar.style.width = "0%";
     setBusy(true);
-    void downloadYoutubeAudio({
+    void downloadYoutube({
       input,
+      kind,
+      quality: qualitySelect.value || undefined,
       signal: abortController.signal,
       onProgress: (progress) => {
         if (id !== job) return;
@@ -2174,10 +2269,10 @@ function bindDownload() {
         status.textContent = progress.message;
       },
     })
-      .then((audio) => {
+      .then((media) => {
         if (id !== job) return;
-        show(audio.fileName, audio.bytes, audio.mimeType, audio.title, audio.fromCache, audio.instance);
-        setSourceFile(new File([audio.bytes], audio.fileName, { type: audio.mimeType || "audio/mp4" }));
+        show(media);
+        if (media.kind === "audio") setSourceFile(new File([media.bytes], media.fileName, { type: media.mimeType || "audio/mp4" }));
       })
       .catch((error: unknown) => {
         if (id !== job) return;
@@ -2191,6 +2286,23 @@ function bindDownload() {
       });
   };
 
+  kindRow.addEventListener("click", (event) => {
+    const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
+    if (!(button instanceof HTMLButtonElement) || (button.dataset.kind !== "audio" && button.dataset.kind !== "video")) return;
+    kind = button.dataset.kind;
+    paintKind();
+    if (listing) {
+      const count = optionsFor(kind).length;
+      status.textContent = count > 0 ? `${listing.title} · ${count} ${kind} option${count === 1 ? "" : "s"}` : `No ${kind} options for this link.`;
+      status.className = count > 0 ? "status" : "status error";
+    }
+  });
+  urlInput.addEventListener("input", () => {
+    listing = null;
+    paintKind();
+    window.clearTimeout(lookupTimer);
+    lookupTimer = window.setTimeout(lookup, 350);
+  });
   runButton.addEventListener("click", start);
   urlInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -2205,6 +2317,12 @@ function bindDownload() {
     status.textContent = "Fetch aborted.";
     status.className = "status";
   });
+  paintKind();
+}
+
+function formatChoiceSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function isZipFile(next: File): boolean {
