@@ -5,6 +5,10 @@ interface Navigator {
   gpu?: GPU;
 }
 
+interface Window {
+  onus?: import("./dev-api").OnusApi;
+}
+
 declare module "lamejs/src/js/MPEGMode.js" {
   const value: unknown;
   export default value;

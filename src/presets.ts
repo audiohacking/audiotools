@@ -267,7 +267,7 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         kind: "checkbox",
         key: "lyricBypass",
         label: "Lyric-detection bypass (vocal stem mangle)",
-        hint: "First use downloads and verifies the Demucs model, about 289 MiB.",
+        hint: "First use downloads and verifies the Demucs model, about 302 MiB.",
       },
     ],
   },

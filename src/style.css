@@ -19,6 +19,8 @@
 
 * { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -124,8 +126,17 @@ h1 {
 .drop.hot, .drop.ready { border-color: var(--accent); background: rgba(224, 161, 90, 0.08); }
 .drop strong { display: block; font-size: 0.98rem; font-weight: 600; }
 .drop .muted { display: block; margin-top: 2px; font-size: 0.82rem; }
+.drop-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
 .drop-action {
   flex: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
   color: var(--accent);
   font-size: 0.85rem;
   font-weight: 600;
@@ -389,6 +400,8 @@ input[type="url"] {
   background: var(--surface-2);
   color: var(--text);
 }
+
+.choices button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .stems { margin-top: 14px; }
 

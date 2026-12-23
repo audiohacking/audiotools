@@ -1,6 +1,6 @@
-import { cpSync, mkdirSync } from "node:fs";
+import { cpSync, createReadStream, mkdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vitest/config";
 
@@ -19,6 +19,55 @@ const ORT_FILES = [
   "ort-wasm-simd-threaded.jsep.mjs",
 ];
 
+const AUDIO_TYPES: Record<string, string> = {
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".flac": "audio/flac",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".webm": "audio/webm",
+};
+
+function localAudioFiles(): Plugin {
+  const attach = (server: { middlewares: { use: (handler: (req: { url?: string }, res: { statusCode: number; setHeader: (name: string, value: string) => void; end: (body?: string) => void }, next: () => void) => void) => void } }) => {
+    server.middlewares.use((req, res, next) => {
+      const url = new URL(req.url ?? "", "http://localhost");
+      if (url.pathname !== "/__onus/file") {
+        next();
+        return;
+      }
+      const filePath = url.searchParams.get("path") ?? "";
+      const type = AUDIO_TYPES[extname(filePath).toLowerCase()];
+      if (!isAbsolute(filePath) || !type) {
+        res.statusCode = 400;
+        res.end("Pass an absolute audio path.");
+        return;
+      }
+      try {
+        const info = statSync(filePath);
+        if (!info.isFile() || info.size > 250 * 1024 * 1024) {
+          res.statusCode = 400;
+          res.end("That path is not a readable audio file under 250 MB.");
+          return;
+        }
+        res.setHeader("Content-Type", type);
+        res.setHeader("Content-Length", String(info.size));
+        res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+        createReadStream(filePath).pipe(res as unknown as NodeJS.WritableStream);
+      } catch {
+        res.statusCode = 404;
+        res.end("Audio file not found.");
+      }
+    });
+  };
+  return {
+    name: "local-audio-files",
+    configureServer: attach,
+    configurePreviewServer: attach,
+  };
+}
+
 function copyOrtAssets(): Plugin {
   const copy = () => {
     const source = dirname(require.resolve("onnxruntime-web"));
@@ -36,7 +85,7 @@ function copyOrtAssets(): Plugin {
 export default defineConfig({
   // Project Pages live at /onus-tools/. Local dev and preview stay at /.
   base: process.env.GITHUB_PAGES === "true" ? "/onus-tools/" : "/",
-  plugins: [copyOrtAssets()],
+  plugins: [copyOrtAssets(), ...(process.env.GITHUB_PAGES === "true" ? [] : [localAudioFiles()])],
   optimizeDeps: { exclude: ["onnxruntime-web"] },
   worker: { format: "es" },
   server: { headers: isolationHeaders },

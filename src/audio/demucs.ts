@@ -1,13 +1,13 @@
 import { downmixStereo } from "./dsp";
 import { resampleOffline } from "./render";
 
-export const DEMUCS_URL = "https://huggingface.co/MrCitron/demucs-v4-onnx/resolve/main/htdemucs.onnx";
-export const DEMUCS_SHA256 = "7ed6e26883845a16a6d170069a4ff99b8410c2a64d0a2570ed0eb852eea234a2";
-export const DEMUCS_BYTES = 302899058;
+export const DEMUCS_URL = "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs.onnx";
+export const DEMUCS_SHA256 = "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74";
+export const DEMUCS_BYTES = 316446953;
 export const DEMUCS_RATE = 44100;
 export const DEMUCS_CHUNK = 343980;
-export const DEMUCS_OVERLAP = 44100;
-const CACHE_NAME = "onus-demucs-v1";
+export const DEMUCS_OVERLAP = Math.floor(DEMUCS_CHUNK / 4);
+const CACHE_NAME = "onus-demucs-v3";
 const CACHE_KEY = `${DEMUCS_URL}?integrity=sha256-${DEMUCS_SHA256}`;
 
 export interface SeparateProgress {
@@ -228,27 +228,31 @@ function packChunk(channels: Float32Array[], offset: number, length: number): Fl
   return packed;
 }
 
-function addCrossfade(
+export function transitionWindow(length: number, overlap: number): Float32Array {
+  const window = new Float32Array(length);
+  window.fill(1);
+  const fade = Math.max(0, Math.min(overlap, length));
+  for (let i = 0; i < fade; i += 1) {
+    const gain = fade <= 1 ? 1 : i / (fade - 1);
+    window[i] = gain;
+    window[length - 1 - i] = gain;
+  }
+  return window;
+}
+
+function addWeighted(
   dest: Float32Array[],
   source: Float32Array[],
   offset: number,
   count: number,
-  fadeIn: number,
-  fadeOut: number,
+  window: Float32Array,
 ) {
   const channelCount = Math.min(dest.length, source.length);
   for (let channel = 0; channel < channelCount; channel += 1) {
     const target = dest[channel];
     const input = source[channel];
-    const available = Math.max(0, Math.min(count, input.length, target.length - offset));
-    for (let i = 0; i < available; i += 1) {
-      let gain = 1;
-      if (i < fadeIn) gain = i / Math.max(1, fadeIn - 1);
-      else if (fadeOut > 0 && i >= available - fadeOut) {
-        gain = 1 - (i - (available - fadeOut)) / Math.max(1, fadeOut - 1);
-      }
-      target[offset + i] += input[i] * gain;
-    }
+    const available = Math.max(0, Math.min(count, input.length, target.length - offset, window.length));
+    for (let i = 0; i < available; i += 1) target[offset + i] += input[i] * window[i];
   }
 }
 
@@ -288,21 +292,13 @@ export async function separateSources(channels: Float32Array[], sampleRate: numb
   const ort = await loadOrt();
   const model = await loadDemucsModel(signal, onModelProgress);
   throwIfAborted(signal);
-  const providers: Array<"webgpu" | "wasm"> = [];
-  if ("gpu" in navigator) providers.push("webgpu");
-  providers.push("wasm");
-  let session: import("onnxruntime-web").InferenceSession;
-  try {
-    session = await ort.InferenceSession.create(model, {
-      executionProviders: providers,
-      graphOptimizationLevel: "all",
-    });
-  } catch {
-    session = await ort.InferenceSession.create(model, {
-      executionProviders: ["wasm"],
-      graphOptimizationLevel: "all",
-    });
-  }
+  // This HT-Demucs graph exceeds the WASM heap when ORT applies full graph
+  // optimization, which surfaces as std::bad_alloc. The unoptimized WASM
+  // session matches the verified StemSplit CPU outputs.
+  const session = await ort.InferenceSession.create(model, {
+    executionProviders: ["wasm"],
+    graphOptimizationLevel: "disabled",
+  });
   memory = null;
   try {
     const stereo = downmixStereo(channels);
@@ -311,7 +307,9 @@ export async function separateSources(channels: Float32Array[], sampleRate: numb
     const frames = resampled[0]?.length ?? 0;
     const stride = DEMUCS_CHUNK - DEMUCS_OVERLAP;
     if (stride <= 0) throw new RangeError("Demucs overlap must be smaller than its chunk.");
-    const chunkCount = Math.max(1, Math.ceil((frames - DEMUCS_OVERLAP) / stride));
+    const chunkCount = Math.max(1, Math.ceil(frames / stride));
+    const window = transitionWindow(DEMUCS_CHUNK, DEMUCS_OVERLAP);
+    const weight = new Float32Array(frames);
     const stems = Object.fromEntries(
       STEM_ORDER.map((name) => [name, [new Float32Array(frames), new Float32Array(frames)]]),
     ) as Record<StemName, Float32Array[]>;
@@ -319,22 +317,21 @@ export async function separateSources(channels: Float32Array[], sampleRate: numb
     for (let index = 0; index < chunkCount; index += 1) {
       throwIfAborted(signal);
       const offset = index * stride;
+      if (offset >= frames) break;
       const tensor = new ort.Tensor("float32", packChunk(resampled, offset, DEMUCS_CHUNK), [1, 2, DEMUCS_CHUNK]);
       let outputs: Record<string, import("onnxruntime-web").Tensor> | undefined;
       try {
         outputs = await session.run({ [inputName]: tensor });
         throwIfAborted(signal);
-        const tensors = Object.values(outputs);
-        const chosen = tensors.find((item) => (item.dims?.length ?? 0) >= 3) ?? tensors[0];
+        const chosen = outputs.stems ?? Object.values(outputs).find((item) => (item.dims?.length ?? 0) >= 3) ?? Object.values(outputs)[0];
         if (!chosen) throw new Error("Demucs returned no outputs.");
         const raw = chosen.data instanceof Float32Array ? chosen.data : new Float32Array(chosen.data as ArrayLike<number>);
         const parsed = parseOutput(raw, chosen.dims);
-        const fadeIn = index === 0 ? 0 : DEMUCS_OVERLAP;
-        const fadeOut = index === chunkCount - 1 ? 0 : DEMUCS_OVERLAP;
         const count = Math.min(DEMUCS_CHUNK, frames - offset);
         STEM_ORDER.forEach((name, source) => {
-          if (parsed.sources[source]) addCrossfade(stems[name], asStereo(parsed.sources[source]), offset, count, fadeIn, fadeOut);
+          if (parsed.sources[source]) addWeighted(stems[name], asStereo(parsed.sources[source]), offset, count, window);
         });
+        for (let i = 0; i < count; i += 1) weight[offset + i] += window[i];
       } finally {
         tensor.dispose();
         if (outputs) Object.values(outputs).forEach((item) => item.dispose());
@@ -342,6 +339,11 @@ export async function separateSources(channels: Float32Array[], sampleRate: numb
       onChunkProgress?.(index + 1, chunkCount);
       await yieldFrame();
       throwIfAborted(signal);
+    }
+    for (const name of STEM_ORDER) {
+      for (const channel of stems[name]) {
+        for (let i = 0; i < frames; i += 1) channel[i] /= Math.max(weight[i], 1e-8);
+      }
     }
     return { sampleRate: DEMUCS_RATE, stems };
   } finally {

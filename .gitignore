@@ -4,3 +4,5 @@ public/ort
 release
 .DS_Store
 *.local
+vendor/polez/target
+vendor/polez-wasm/target

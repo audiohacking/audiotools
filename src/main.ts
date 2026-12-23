@@ -14,10 +14,21 @@ import {
   type Settings,
 } from "./presets";
 import { stripMetadata } from "./audio/metadata";
+import {
+  cleanPcm,
+  cleanNotes,
+  decodeForPolez,
+  detectNotes,
+  detectPcm,
+  type CleanMode,
+  type PolezCleanResult,
+  type PolezDetectReport,
+} from "./audio/polez";
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
 import { downloadYoutubeAudio } from "./audio/youtube";
+import { installDevApi, localDevHost } from "./dev-api";
 import "./style.css";
 
 const PRIMARY_KEYS = new Set(["pitchSemitones", "speedFactor"]);
@@ -77,13 +88,16 @@ let lastPhase = "";
 let objectUrl: string | null = null;
 let stripFile: File | null = null;
 let stripUrl: string | null = null;
+let stripWorker: Worker | null = null;
+let stripJob = 0;
+let stripMode: "tags" | CleanMode = "tags";
 const logLines: string[] = [];
 
 app.innerHTML = `
   <header class="top">
     <div>
-      <h1>ONUS-Tools</h1>
-      <p class="lede">AI-Confusing Audio Tools for Audio Hackers</p>
+      <h1>ONUS Tools</h1>
+      <p class="lede">WASM Audio tools for AI Audio Hackers</p>
     </div>
     <div class="tabs" role="tablist" aria-label="Tools">
       <button type="button" role="tab" id="tab-anonymize" aria-controls="panel-anonymize" aria-selected="true">Anonymize</button>
@@ -101,7 +115,10 @@ app.innerHTML = `
             <strong id="drop-title">Drop a file here</strong>
             <span class="muted" id="drop-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
           </div>
-          <span class="drop-action" id="drop-action">Browse</span>
+          <span class="drop-actions">
+            <button class="drop-action" id="drop-download" type="button" hidden>Download</button>
+            <button class="drop-action" id="drop-action" type="button">Browse</button>
+          </span>
         </div>
         <input id="file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
         ${youtubeSource("anonymize")}
@@ -150,28 +167,43 @@ app.innerHTML = `
         <div class="drop" id="strip-drop" tabindex="0" role="button" aria-label="Choose an audio file to strip">
           <div>
             <strong id="strip-title">Drop a file here</strong>
-            <span class="muted" id="strip-hint">Tags come off. MP3, WAV, FLAC, and M4A keep their audio.</span>
+            <span class="muted" id="strip-hint">Detect marks, strip tags, or clean watermarks. Audio stays here.</span>
           </div>
-          <span class="drop-action" id="strip-action">Browse</span>
+          <span class="drop-actions">
+            <button class="drop-action" id="strip-source-download" type="button" hidden>Download</button>
+            <button class="drop-action" id="strip-action" type="button">Browse</button>
+          </span>
         </div>
         <input id="strip-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
         ${youtubeSource("strip")}
         <p class="file-meta" id="strip-meta"></p>
+        <div class="choices" role="group" aria-label="Clean mode">
+          <button type="button" data-clean="tags" aria-pressed="true">Tags only</button>
+          <button type="button" data-clean="standard" aria-pressed="false">Standard</button>
+          <button type="button" data-clean="preserving" aria-pressed="false">Preserving</button>
+          <button type="button" data-clean="aggressive" aria-pressed="false">Aggressive</button>
+        </div>
+        <p class="hint" id="strip-mode-hint">Tags only keeps MP3, WAV, FLAC, and M4A audio frames.</p>
+        <label class="check" id="strip-paranoid-row" hidden>
+          <input id="strip-paranoid" type="checkbox" />
+          <span>Paranoid extra passes</span>
+        </label>
         <div class="actions">
+          <button class="ghost" id="strip-detect" type="button" disabled>Detect</button>
           <button class="primary" id="strip-run" type="button" disabled>Strip metadata</button>
         </div>
       </div>
       <aside class="dock">
-        <p class="dock-idle" id="strip-idle">Removed tags and the download show up here.</p>
+        <p class="dock-idle" id="strip-idle">Detections, removed tags, and the download show up here.</p>
         <p class="status" id="strip-status" aria-live="polite"></p>
         <section class="result" id="strip-result" hidden>
-          <h2>Metadata removed</h2>
+          <h2 id="strip-result-title">Metadata removed</h2>
           <p id="strip-summary"></p>
           <ul class="notes" id="strip-removed"></ul>
           <audio id="strip-player" controls></audio>
           <p><a id="strip-download" download>Download now</a></p>
         </section>
-        <p class="fine">Other formats are saved as a WAV with no tags.</p>
+        <p class="fine">Cleaning rewrites the file as a WAV. Detect stays on this computer.</p>
       </aside>
     </div>
   </div>
@@ -183,7 +215,10 @@ app.innerHTML = `
             <strong id="split-title">Drop a file here</strong>
             <span class="muted" id="split-hint">Demucs splits the mix into stems. The audio stays on this computer.</span>
           </div>
-          <span class="drop-action" id="split-action">Browse</span>
+          <span class="drop-actions">
+            <button class="drop-action" id="split-source-download" type="button" hidden>Download</button>
+            <button class="drop-action" id="split-action" type="button">Browse</button>
+          </span>
         </div>
         <input id="split-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
         ${youtubeSource("split")}
@@ -204,7 +239,7 @@ app.innerHTML = `
         <p class="dock-idle" id="split-idle">Separated stems show up here.</p>
         <div class="track" id="split-track" hidden><div id="split-bar"></div></div>
         <p class="status" id="split-status" aria-live="polite"></p>
-        <p class="fine">First use downloads the Demucs model, about 289 MiB. Stems are 44.1 kHz WAV files.</p>
+        <p class="fine">First use downloads the Demucs model, about 302 MiB. Stems are 44.1 kHz WAV files.</p>
       </aside>
     </div>
   </div>
@@ -216,7 +251,10 @@ app.innerHTML = `
             <strong id="pitch-title">Drop a file here</strong>
             <span class="muted" id="pitch-hint">Pitch moves. Length stays the same.</span>
           </div>
-          <span class="drop-action" id="pitch-action">Browse</span>
+          <span class="drop-actions">
+            <button class="drop-action" id="pitch-source-download" type="button" hidden>Download</button>
+            <button class="drop-action" id="pitch-action" type="button">Browse</button>
+          </span>
         </div>
         <input id="pitch-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
         ${youtubeSource("pitch")}
@@ -277,9 +315,13 @@ const controls = byId("controls");
 const drop = byId("drop");
 const dropTitle = byId("drop-title");
 const dropHint = byId("drop-hint");
-const dropAction = byId("drop-action");
+const dropAction = byId("drop-action") as HTMLButtonElement;
+const dropDownload = byId("drop-download") as HTMLButtonElement;
 const fileInput = byId("file") as HTMLInputElement;
 const fileMeta = byId("file-meta");
+let sourceFile: File | null = null;
+let sourceUrl: string | null = null;
+const sourceViews: Array<(next: File | null) => void> = [];
 const essentials = byId("essentials");
 const capabilityNote = byId("capability");
 const track = byId("track");
@@ -354,7 +396,10 @@ if (!capability.allowed && capability.reason) {
   }
 }
 
-drop.addEventListener("click", () => fileInput.click());
+drop.addEventListener("click", (event) => {
+  if (event.target instanceof HTMLElement && event.target.closest(".drop-action")) return;
+  fileInput.click();
+});
 drop.addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
@@ -546,29 +591,84 @@ function updateBpm() {
   bpmOut.textContent = Number.isFinite(bpm) && bpm > 0 ? `After this speed-up the tempo is ${(bpm * speed).toFixed(2)} BPM. Set it back in Suno Studio.` : "";
 }
 
+function watchSource(view: (next: File | null) => void) {
+  sourceViews.push(view);
+  view(sourceFile);
+}
+
+function setSourceFile(next: File | null) {
+  sourceFile = next;
+  if (sourceUrl) URL.revokeObjectURL(sourceUrl);
+  sourceUrl = next ? URL.createObjectURL(next) : null;
+  if (!next) {
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[type="file"]')) input.value = "";
+  }
+  for (const view of sourceViews) view(next);
+}
+
+function downloadSourceFile() {
+  if (!sourceFile || !sourceUrl) return;
+  const link = document.createElement("a");
+  link.href = sourceUrl;
+  link.download = sourceFile.name;
+  link.click();
+}
+
+function bindDropActions(downloadButton: HTMLButtonElement, actionButton: HTMLButtonElement, openPicker: () => void) {
+  downloadButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    downloadSourceFile();
+  });
+  actionButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (sourceFile) setSourceFile(null);
+    else openPicker();
+  });
+}
+
+function paintDropActions(downloadButton: HTMLButtonElement, actionButton: HTMLButtonElement, loaded: boolean) {
+  downloadButton.hidden = !loaded;
+  actionButton.textContent = loaded ? "Clear" : "Browse";
+}
+
+function sourceWarning(next: File): string {
+  return next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+}
+
+bindDropActions(dropDownload, dropAction, () => fileInput.click());
+
 function chooseFile(next: File) {
   const problem = fileProblem(next);
   if (problem) {
-    file = null;
-    runButton.disabled = true;
     fileMeta.textContent = problem;
     fileMeta.className = "file-meta error";
+    return;
+  }
+  setSourceFile(next);
+}
+
+watchSource((next) => {
+  file = next;
+  runButton.disabled = !next;
+  if (!next) {
     drop.classList.remove("ready");
     dropTitle.textContent = "Drop a file here";
     dropHint.textContent = "or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB";
-    dropAction.textContent = "Browse";
+    fileMeta.textContent = "";
+    fileMeta.className = "file-meta";
+    paintDropActions(dropDownload, dropAction, false);
     return;
   }
-  file = next;
-  runButton.disabled = false;
   drop.classList.add("ready");
   dropTitle.textContent = next.name;
   dropHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
-  dropAction.textContent = "Change";
-  const warning = next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+  const warning = sourceWarning(next);
   fileMeta.textContent = warning;
   fileMeta.className = warning ? "file-meta warn" : "file-meta";
-}
+  paintDropActions(dropDownload, dropAction, true);
+});
 
 function setBusy(busy: boolean) {
   runButton.disabled = busy || !file;
@@ -718,10 +818,12 @@ function bindStrip() {
   const stripDrop = byId("strip-drop");
   const stripTitle = byId("strip-title");
   const stripHint = byId("strip-hint");
-  const stripAction = byId("strip-action");
+  const stripAction = byId("strip-action") as HTMLButtonElement;
+  const stripDownloadSource = byId("strip-source-download") as HTMLButtonElement;
   const stripInput = byId("strip-file") as HTMLInputElement;
   const stripMeta = byId("strip-meta");
   const stripButton = byId("strip-run") as HTMLButtonElement;
+  const stripDetect = byId("strip-detect") as HTMLButtonElement;
   const stripStatus = byId("strip-status");
   const stripResult = byId("strip-result");
   const stripIdle = byId("strip-idle");
@@ -729,6 +831,43 @@ function bindStrip() {
   const stripRemoved = byId("strip-removed");
   const stripPlayer = byId("strip-player") as HTMLAudioElement;
   const stripDownload = byId("strip-download") as HTMLAnchorElement;
+  const stripResultTitle = byId("strip-result-title");
+  const stripModeHint = byId("strip-mode-hint");
+  const stripParanoidRow = byId("strip-paranoid-row");
+  const stripParanoid = byId("strip-paranoid") as HTMLInputElement;
+  const stripChoices = byId("panel-strip").querySelectorAll<HTMLButtonElement>("[data-clean]");
+
+  const setStripBusy = (busy: boolean) => {
+    stripButton.disabled = busy || !stripFile;
+    stripDetect.disabled = busy || !stripFile;
+    for (const button of stripChoices) button.disabled = busy;
+  };
+
+  const applyStripMode = (mode: "tags" | CleanMode) => {
+    stripMode = mode;
+    for (const button of stripChoices) {
+      button.setAttribute("aria-pressed", button.dataset.clean === mode ? "true" : "false");
+    }
+    const tagsOnly = mode === "tags";
+    stripParanoidRow.hidden = tagsOnly;
+    stripButton.textContent = tagsOnly ? "Strip metadata" : "Clean audio";
+    stripModeHint.textContent = tagsOnly
+      ? "Tags only keeps MP3, WAV, FLAC, and M4A audio frames."
+      : mode === "standard"
+        ? "Standard cleans spectral marks and statistical fingerprints."
+        : mode === "preserving"
+          ? "Preserving adds stealth DSP and tries to keep the sound closer."
+          : "Aggressive uses stronger cleaning and can change the sound more.";
+  };
+
+  for (const button of stripChoices) {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.clean;
+      if (mode === "tags" || mode === "standard" || mode === "preserving" || mode === "aggressive") {
+        applyStripMode(mode);
+      }
+    });
+  }
 
   const showTab = (name: "anonymize" | "strip" | "split" | "pitch" | "download") => {
     panelAnonymize.hidden = name !== "anonymize";
@@ -751,28 +890,39 @@ function bindStrip() {
   const choose = (next: File) => {
     const problem = fileProblem(next);
     if (problem) {
-      stripFile = null;
-      stripButton.disabled = true;
       stripMeta.textContent = problem;
       stripMeta.className = "file-meta error";
-      stripDrop.classList.remove("ready");
-      stripTitle.textContent = "Drop a file here";
-      stripHint.textContent = "Tags come off. MP3, WAV, FLAC, and M4A keep their audio.";
-      stripAction.textContent = "Browse";
       return;
     }
+    setSourceFile(next);
+  };
+
+  watchSource((next) => {
     stripFile = next;
-    stripButton.disabled = false;
+    setStripBusy(false);
+    if (!next) {
+      stripDrop.classList.remove("ready");
+      stripTitle.textContent = "Drop a file here";
+      stripHint.textContent = "Detect marks, strip tags, or clean watermarks. Audio stays here.";
+      stripMeta.textContent = "";
+      stripMeta.className = "file-meta";
+      paintDropActions(stripDownloadSource, stripAction, false);
+      return;
+    }
     stripDrop.classList.add("ready");
     stripTitle.textContent = next.name;
     stripHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
-    stripAction.textContent = "Change";
-    const warning = next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+    const warning = sourceWarning(next);
     stripMeta.textContent = warning;
     stripMeta.className = warning ? "file-meta warn" : "file-meta";
-  };
+    paintDropActions(stripDownloadSource, stripAction, true);
+  });
+  bindDropActions(stripDownloadSource, stripAction, () => stripInput.click());
 
-  stripDrop.addEventListener("click", () => stripInput.click());
+  stripDrop.addEventListener("click", (event) => {
+    if (event.target instanceof HTMLElement && event.target.closest(".drop-action")) return;
+    stripInput.click();
+  });
   stripDrop.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -796,40 +946,157 @@ function bindStrip() {
   });
   bindYoutubeSource("strip", choose);
 
-  stripButton.addEventListener("click", () => {
+  const showStripNotes = (title: string, summary: string, lines: string[]) => {
+    stripResultTitle.textContent = title;
+    stripSummary.textContent = summary;
+    stripRemoved.replaceChildren();
+    for (const line of lines) {
+      const item = document.createElement("li");
+      item.textContent = line;
+      stripRemoved.append(item);
+    }
+    stripResult.hidden = false;
+    stripIdle.hidden = true;
+  };
+
+  const showStripAudio = (bytes: ArrayBuffer, mime: string, fileName: string) => {
+    if (stripUrl) URL.revokeObjectURL(stripUrl);
+    stripUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    stripPlayer.src = stripUrl;
+    stripDownload.href = stripUrl;
+    stripDownload.download = fileName;
+    stripDownload.hidden = false;
+    stripDownload.textContent = `Download now · ${fileName}`;
+    stripPlayer.hidden = false;
+    void stripPlayer.play().catch(() => {});
+  };
+
+  const runPolez = async <T,>(
+    task: "detect" | "clean",
+    file: File,
+    extra: { mode?: CleanMode; paranoid?: boolean },
+  ): Promise<T> => {
+    const buffer = await file.arrayBuffer();
+    const decoded = await decodeForPolez(buffer, file.name);
+    const id = ++stripJob;
+    const fallback = async (): Promise<T> => {
+      if (task === "detect") {
+        return (await detectPcm(decoded.pcm, decoded.channels, decoded.sampleRate, buffer)) as T;
+      }
+      return (await cleanPcm(
+        decoded.pcm,
+        decoded.channels,
+        decoded.sampleRate,
+        file.name,
+        extra.mode ?? "standard",
+        extra.paranoid ?? false,
+      )) as T;
+    };
+    try {
+      stripWorker ??= new Worker(new URL("./polez-worker.ts", import.meta.url), { type: "module" });
+    } catch {
+      return fallback();
+    }
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const worker = stripWorker!;
+        const onMessage = (event: MessageEvent) => {
+          if (event.data?.id !== id) return;
+          worker.removeEventListener("message", onMessage);
+          worker.removeEventListener("error", onError);
+          if (event.data.type === "error") reject(new Error(event.data.message));
+          else if (task === "detect") resolve(event.data.report as T);
+          else resolve(event.data.cleaned as T);
+        };
+        const onError = () => {
+          worker.removeEventListener("message", onMessage);
+          worker.removeEventListener("error", onError);
+          reject(new Error("worker-failed"));
+        };
+        worker.addEventListener("message", onMessage);
+        worker.addEventListener("error", onError);
+        worker.postMessage({
+          id,
+          task,
+          fileName: file.name,
+          pcm: decoded.pcm,
+          channels: decoded.channels,
+          sampleRate: decoded.sampleRate,
+          fileBuffer: buffer,
+          mode: extra.mode,
+          paranoid: extra.paranoid ?? false,
+        });
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === "worker-failed") {
+        stripWorker?.terminate();
+        stripWorker = null;
+        return fallback();
+      }
+      throw error;
+    }
+  };
+
+  stripDetect.addEventListener("click", () => {
     if (!stripFile) return;
     const current = stripFile;
-    stripButton.disabled = true;
+    setStripBusy(true);
     stripResult.hidden = true;
     stripIdle.hidden = true;
     stripStatus.className = "status";
-    stripStatus.textContent = "Removing tags…";
+    stripStatus.textContent = "Detecting marks…";
+    void runPolez<PolezDetectReport>("detect", current, {})
+      .then((report) => {
+        const notes = detectNotes(report);
+        showStripNotes(
+          "Detection",
+          report.watermark.watermark_count
+            ? "Polez flagged watermark-like patterns. Treat heuristic hits as clues, not proof."
+            : "No watermark method crossed its detection threshold.",
+          notes,
+        );
+        stripPlayer.hidden = true;
+        stripDownload.hidden = true;
+        stripStatus.textContent = "Detection finished.";
+      })
+      .catch((error) => {
+        stripResult.hidden = true;
+        stripStatus.className = "status error";
+        stripStatus.textContent = error instanceof Error ? error.message : "Could not detect this file.";
+      })
+      .finally(() => setStripBusy(false));
+  });
+
+  stripButton.addEventListener("click", () => {
+    if (!stripFile) return;
+    const current = stripFile;
+    setStripBusy(true);
+    stripResult.hidden = true;
+    stripIdle.hidden = true;
+    stripStatus.className = "status";
+    stripStatus.textContent = stripMode === "tags" ? "Removing tags…" : "Cleaning audio…";
     void current.arrayBuffer().then(async (buffer) => {
       try {
-        const cleaned = await stripMetadata(buffer, current.name);
-        if (stripUrl) URL.revokeObjectURL(stripUrl);
-        stripUrl = URL.createObjectURL(new Blob([cleaned.bytes], { type: cleaned.mime }));
-        stripPlayer.src = stripUrl;
-        stripDownload.href = stripUrl;
-        stripDownload.download = cleaned.fileName;
-        stripDownload.textContent = `Download now · ${cleaned.fileName}`;
-        stripSummary.textContent = stripSummaryText(cleaned.removed.length, cleaned.rewritten);
-        stripRemoved.replaceChildren();
-        for (const line of cleaned.removed) {
-          const item = document.createElement("li");
-          item.textContent = line;
-          stripRemoved.append(item);
+        if (stripMode === "tags") {
+          const cleaned = await stripMetadata(buffer, current.name);
+          showStripAudio(cleaned.bytes, cleaned.mime, cleaned.fileName);
+          showStripNotes("Metadata removed", stripSummaryText(cleaned.removed.length, cleaned.rewritten), cleaned.removed);
+          stripStatus.textContent = "Metadata removed.";
+          return;
         }
-        stripResult.hidden = false;
-        stripIdle.hidden = true;
-        stripStatus.textContent = "Metadata removed.";
-        void stripPlayer.play().catch(() => {});
+        const cleaned = await runPolez<PolezCleanResult>("clean", current, {
+          mode: stripMode,
+          paranoid: stripParanoid.checked,
+        });
+        showStripAudio(cleaned.bytes, "audio/wav", cleaned.fileName);
+        showStripNotes("Audio cleaned", "Watermark and fingerprint cleaning finished on this computer.", cleanNotes(cleaned.report));
+        stripStatus.textContent = "Audio cleaned.";
       } catch (error) {
         stripResult.hidden = true;
         stripStatus.className = "status error";
         stripStatus.textContent = error instanceof Error ? error.message : "Could not strip this file.";
       } finally {
-        stripButton.disabled = !stripFile;
+        setStripBusy(false);
       }
     });
   });
@@ -839,7 +1106,8 @@ function bindSplit() {
   const splitDrop = byId("split-drop");
   const splitTitle = byId("split-title");
   const splitHint = byId("split-hint");
-  const splitAction = byId("split-action");
+  const splitAction = byId("split-action") as HTMLButtonElement;
+  const splitDownloadSource = byId("split-source-download") as HTMLButtonElement;
   const splitInput = byId("split-file") as HTMLInputElement;
   const splitMeta = byId("split-meta");
   const layoutRow = byId("split-layout");
@@ -897,26 +1165,34 @@ function bindSplit() {
   const choose = (next: File) => {
     const problem = fileProblem(next);
     if (problem) {
-      splitFile = null;
-      splitButton.disabled = true;
       splitMeta.textContent = problem;
       splitMeta.className = "file-meta error";
+      return;
+    }
+    setSourceFile(next);
+  };
+
+  watchSource((next) => {
+    splitFile = next;
+    setSplitBusy(false);
+    if (!next) {
       splitDrop.classList.remove("ready");
       splitTitle.textContent = "Drop a file here";
       splitHint.textContent = "Demucs splits the mix into stems. The audio stays on this computer.";
-      splitAction.textContent = "Browse";
+      splitMeta.textContent = "";
+      splitMeta.className = "file-meta";
+      paintDropActions(splitDownloadSource, splitAction, false);
       return;
     }
-    splitFile = next;
-    splitButton.disabled = Boolean(blockReason);
     splitDrop.classList.add("ready");
     splitTitle.textContent = next.name;
     splitHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
-    splitAction.textContent = "Change";
-    const warning = next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+    const warning = sourceWarning(next);
     splitMeta.textContent = warning;
     splitMeta.className = warning ? "file-meta warn" : "file-meta";
-  };
+    paintDropActions(splitDownloadSource, splitAction, true);
+  });
+  bindDropActions(splitDownloadSource, splitAction, () => splitInput.click());
 
   const showStems = (stems: SplitStem[], note: string) => {
     clearStems();
@@ -978,7 +1254,10 @@ function bindSplit() {
     }
   };
 
-  splitDrop.addEventListener("click", () => splitInput.click());
+  splitDrop.addEventListener("click", (event) => {
+    if (event.target instanceof HTMLElement && event.target.closest(".drop-action")) return;
+    splitInput.click();
+  });
   splitDrop.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -1080,7 +1359,8 @@ function bindPitch() {
   const pitchDrop = byId("pitch-drop");
   const pitchTitle = byId("pitch-title");
   const pitchHint = byId("pitch-hint");
-  const pitchAction = byId("pitch-action");
+  const pitchAction = byId("pitch-action") as HTMLButtonElement;
+  const pitchDownloadSource = byId("pitch-source-download") as HTMLButtonElement;
   const pitchInput = byId("pitch-file") as HTMLInputElement;
   const pitchMeta = byId("pitch-meta");
   const stepRow = byId("pitch-steps");
@@ -1133,26 +1413,34 @@ function bindPitch() {
   const choose = (next: File) => {
     const problem = fileProblem(next);
     if (problem) {
-      pitchFile = null;
-      pitchButton.disabled = true;
       pitchMeta.textContent = problem;
       pitchMeta.className = "file-meta error";
+      return;
+    }
+    setSourceFile(next);
+  };
+
+  watchSource((next) => {
+    pitchFile = next;
+    setPitchBusy(false);
+    if (!next) {
       pitchDrop.classList.remove("ready");
       pitchTitle.textContent = "Drop a file here";
       pitchHint.textContent = "Pitch moves. Length stays the same.";
-      pitchAction.textContent = "Browse";
+      pitchMeta.textContent = "";
+      pitchMeta.className = "file-meta";
+      paintDropActions(pitchDownloadSource, pitchAction, false);
       return;
     }
-    pitchFile = next;
-    pitchButton.disabled = false;
     pitchDrop.classList.add("ready");
     pitchTitle.textContent = next.name;
     pitchHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
-    pitchAction.textContent = "Change";
-    const warning = next.size > WARN_FILE_BYTES ? "Above 80 MB, processing may be slow or run out of memory." : "";
+    const warning = sourceWarning(next);
     pitchMeta.textContent = warning;
     pitchMeta.className = warning ? "file-meta warn" : "file-meta";
-  };
+    paintDropActions(pitchDownloadSource, pitchAction, true);
+  });
+  bindDropActions(pitchDownloadSource, pitchAction, () => pitchInput.click());
 
   const showPitch = (result: { name: string; wav: ArrayBuffer; duration: number; sampleRate: number }) => {
     if (pitchUrl) URL.revokeObjectURL(pitchUrl);
@@ -1202,7 +1490,10 @@ function bindPitch() {
     }
   };
 
-  pitchDrop.addEventListener("click", () => pitchInput.click());
+  pitchDrop.addEventListener("click", (event) => {
+    if (event.target instanceof HTMLElement && event.target.closest(".drop-action")) return;
+    pitchInput.click();
+  });
   pitchDrop.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -1468,6 +1759,7 @@ function bindDownload() {
       .then((audio) => {
         if (id !== job) return;
         show(audio.fileName, audio.bytes, audio.mimeType, audio.title, audio.fromCache, audio.instance);
+        setSourceFile(new File([audio.bytes], audio.fileName, { type: audio.mimeType || "audio/mp4" }));
       })
       .catch((error: unknown) => {
         if (id !== job) return;
@@ -1538,3 +1830,5 @@ function onWorker(message: WorkerMessage) {
   }
   showReady(message);
 }
+
+if (localDevHost(location.hostname)) installDevApi();
