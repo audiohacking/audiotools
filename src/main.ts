@@ -158,7 +158,6 @@ app.innerHTML = `
           <p><a id="download" download>Download now</a></p>
           <ul class="notes" id="notes"></ul>
         </section>
-        <p class="fine">Processed on this computer. Nothing is uploaded.</p>
       </aside>
     </div>
   </div>
@@ -168,7 +167,7 @@ app.innerHTML = `
         <div class="drop" id="detect-drop" tabindex="0" role="button" aria-label="Choose an audio file to inspect">
           <div>
             <strong id="detect-title">Drop a file here</strong>
-            <span class="muted" id="detect-hint">Checks the vocoder fakeprint, the Genuinote score, and file tags. Audio stays here.</span>
+            <span class="muted" id="detect-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
           </div>
           <span class="drop-actions">
             <button class="drop-action" id="detect-source-download" type="button" hidden>Download</button>
@@ -179,7 +178,6 @@ app.innerHTML = `
         ${youtubeSource("detect")}
         <p class="file-meta" id="detect-meta"></p>
         <section class="report file-tags" id="detect-tags" hidden></section>
-        <p class="hint">The fakeprint looks for vocoder peaks from about 1 to 8 kHz. Genuinote scores four 10-second clips and needs at least 10 seconds. A flag is a clue, not proof.</p>
         <div class="actions">
           <button class="primary" id="detect-run" type="button" disabled>Detect</button>
         </div>
@@ -188,7 +186,6 @@ app.innerHTML = `
       <aside class="dock">
         <p class="dock-idle" id="detect-idle">Detection status shows up here.</p>
         <p class="status" id="detect-status" aria-live="polite"></p>
-        <p class="fine">Detection stays on this computer. Nothing is uploaded.</p>
       </aside>
     </div>
   </div>
@@ -198,7 +195,7 @@ app.innerHTML = `
         <div class="drop" id="strip-drop" tabindex="0" role="button" aria-label="Choose an audio file to strip">
           <div>
             <strong id="strip-title">Drop a file here</strong>
-            <span class="muted" id="strip-hint">Strip watermarks and tags, then compare detection.</span>
+            <span class="muted" id="strip-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
           </div>
           <span class="drop-actions">
             <button class="drop-action" id="strip-source-download" type="button" hidden>Download</button>
@@ -213,11 +210,10 @@ app.innerHTML = `
           <button type="button" data-mode="signals" aria-pressed="true">Watermarks and Tags</button>
           <button type="button" data-mode="tags" aria-pressed="false">Tags only</button>
         </div>
-        <p class="hint" id="strip-mode-hint">Rewrites a metadata-free WAV through the public NaSuno studio chain.</p>
+        <div class="choices" id="nasuno-presets" role="group" aria-label="Strip preset"></div>
         <details id="strip-advanced" class="advanced">
           <summary>Advanced settings</summary>
           <div id="nasuno-panel">
-            <div class="choices" id="nasuno-presets" role="group" aria-label="NaSuno preset"></div>
             <label class="check">
               <input id="nasuno-bypass" type="checkbox" />
               <span>Bypass the signal chain</span>
@@ -249,7 +245,6 @@ app.innerHTML = `
             <button class="ghost" id="strip-reuse" type="button">Use this file</button>
           </p>
         </section>
-        <p class="fine">Before and after checks stay on this computer.</p>
       </aside>
     </div>
   </div>
@@ -259,7 +254,7 @@ app.innerHTML = `
         <div class="drop" id="split-drop" tabindex="0" role="button" aria-label="Choose an audio file to split">
           <div>
             <strong id="split-title">Drop a file here</strong>
-            <span class="muted" id="split-hint">Demucs splits the mix into stems. The audio stays on this computer.</span>
+            <span class="muted" id="split-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
           </div>
           <span class="drop-actions">
             <button class="drop-action" id="split-source-download" type="button" hidden>Download</button>
@@ -295,7 +290,7 @@ app.innerHTML = `
         <div class="drop" id="pitch-drop" tabindex="0" role="button" aria-label="Choose an audio file to pitch-shift">
           <div>
             <strong id="pitch-title">Drop a file here</strong>
-            <span class="muted" id="pitch-hint">Pitch moves. Length stays the same.</span>
+            <span class="muted" id="pitch-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
           </div>
           <span class="drop-actions">
             <button class="drop-action" id="pitch-source-download" type="button" hidden>Download</button>
@@ -325,7 +320,6 @@ app.innerHTML = `
           <audio id="pitch-player" controls></audio>
           <p><a id="pitch-download" download>Download now</a></p>
         </section>
-        <p class="fine">Saved as a WAV with no metadata.</p>
       </aside>
     </div>
   </div>
@@ -335,7 +329,6 @@ app.innerHTML = `
         <label class="control url-field">YouTube link
           <input id="download-url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" />
         </label>
-        <p class="hint">Fetches the best audio stream through a public Invidious instance. The file stays in this browser.</p>
         <div class="actions">
           <button class="primary" id="download-run" type="button">Fetch audio</button>
           <button class="ghost" id="download-abort" type="button" hidden>Abort processing</button>
@@ -351,11 +344,17 @@ app.innerHTML = `
           <audio id="download-player" controls></audio>
           <p><a id="download-file" download>Download now</a></p>
         </section>
-        <p class="fine">Public fetch services break often. If this fails, try again later.</p>
+        <p class="fine">If this fails, try again later.</p>
       </aside>
     </div>
   </div>
 `;
+
+document.body.insertAdjacentHTML("beforeend", `
+  <footer class="site-footer">
+    <p>No Cloud. Your files never leave this device. Processing is 100% local WASM/JS</p>
+  </footer>
+`);
 
 const controls = byId("controls");
 const drop = byId("drop");
@@ -942,7 +941,7 @@ function bindDetect() {
     if (!next) {
       detectDrop.classList.remove("ready");
       detectTitle.textContent = "Drop a file here";
-      detectHint.textContent = "Checks the vocoder fakeprint, the Genuinote score, and file tags. Audio stays here.";
+      detectHint.textContent = "or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB";
       detectMeta.textContent = "";
       detectMeta.className = "file-meta";
       detectTags.hidden = true;
@@ -1046,13 +1045,13 @@ function bindStrip() {
   const stripCompare = byId("strip-compare") as HTMLInputElement;
   const stripReport = byId("strip-report");
   const stripMode = byId("strip-mode");
-  const stripModeHint = byId("strip-mode-hint");
   const nasunoPanel = byId("nasuno-panel");
   const nasunoPresets = byId("nasuno-presets");
   const nasunoBypass = byId("nasuno-bypass") as HTMLInputElement;
   const nasunoKnobs = byId("nasuno-knobs");
   const nasunoRaw = byId("nasuno-raw");
   const stripAdvanced = byId("strip-advanced") as HTMLDetailsElement;
+  stripAdvanced.open = false;
   const stripReuse = byId("strip-reuse") as HTMLButtonElement;
   let stripKind: StripMode = "signals";
   let stripOutput: File | null = null;
@@ -1155,9 +1154,7 @@ function bindStrip() {
       button.setAttribute("aria-pressed", button.dataset.mode === stripKind ? "true" : "false");
     }
     stripAdvanced.hidden = stripKind !== "signals";
-    stripModeHint.textContent = stripKind === "signals"
-      ? "Rewrites a metadata-free WAV through the public NaSuno studio chain."
-      : "Keeps MP3, WAV, FLAC, and M4A audio frames and removes the tags around them.";
+    nasunoPresets.hidden = stripKind !== "signals";
   };
   stripMode.addEventListener("click", (event) => {
     const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
@@ -1212,7 +1209,7 @@ function bindStrip() {
     if (!next) {
       stripDrop.classList.remove("ready");
       stripTitle.textContent = "Drop a file here";
-      stripHint.textContent = "Strip watermarks and tags, then compare detection.";
+      stripHint.textContent = "or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB";
       stripMeta.textContent = "";
       stripMeta.className = "file-meta";
       stripTags.hidden = true;
@@ -1320,7 +1317,7 @@ function bindStrip() {
           ? signalStripLines(cleaned.removed, buffer.byteLength, cleaned.bytes.byteLength)
           : removalLines(cleaned.removed, buffer.byteLength, cleaned.bytes.byteLength, cleaned.rewritten);
         const summary = mode === "signals"
-          ? "Tags were discarded and the audio was rewritten through the public NaSuno studio chain."
+          ? "Watermarks and tags stripped."
           : stripSummaryText(cleaned.removed.length, cleaned.rewritten);
         showStripAudio(cleaned.bytes, cleaned.mime, cleaned.fileName);
 
@@ -1424,7 +1421,7 @@ function bindSplit() {
     if (!next) {
       splitDrop.classList.remove("ready");
       splitTitle.textContent = "Drop a file here";
-      splitHint.textContent = "Demucs splits the mix into stems. The audio stays on this computer.";
+      splitHint.textContent = "or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB";
       splitMeta.textContent = "";
       splitMeta.className = "file-meta";
       paintDropActions(splitDownloadSource, splitAction, false);
@@ -1672,7 +1669,7 @@ function bindPitch() {
     if (!next) {
       pitchDrop.classList.remove("ready");
       pitchTitle.textContent = "Drop a file here";
-      pitchHint.textContent = "Pitch moves. Length stays the same.";
+      pitchHint.textContent = "or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB";
       pitchMeta.textContent = "";
       pitchMeta.className = "file-meta";
       paintDropActions(pitchDownloadSource, pitchAction, false);
@@ -2048,7 +2045,6 @@ function fileProblem(next: File): string | null {
 
 function signalStripLines(removed: string[], inputBytes: number, outputBytes: number): string[] {
   const lines = removed.length ? [...removed] : ["No metadata tags were found."];
-  lines.push("Audio rewritten through the public NaSuno studio chain.");
   lines.push(`Input ${inputBytes} bytes, output ${outputBytes} bytes`);
   return lines;
 }

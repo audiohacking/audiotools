@@ -25,6 +25,7 @@ body {
   margin: 0;
   min-height: 100vh;
   background: var(--bg);
+  padding-bottom: 56px;
 }
 
 button, input { font: inherit; color: inherit; }
@@ -34,7 +35,7 @@ button { cursor: pointer; }
 #app {
   width: min(1040px, calc(100% - 40px));
   margin: 0 auto;
-  padding: 0 0 48px;
+  padding: 0 0 24px;
 }
 
 .top {
@@ -405,6 +406,27 @@ input[type="url"] {
   font-size: 0.75rem;
 }
 
+.site-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  padding: 12px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  border-top: 1px solid var(--line);
+  background: rgba(18, 17, 15, 0.94);
+  text-align: center;
+}
+
+.site-footer p {
+  margin: 0 auto;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: min(0.86rem, calc((100vw - 28px) * 16 / 590));
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .bpm {
   display: grid;
   grid-template-columns: 120px 1fr;
@@ -442,6 +464,8 @@ input[type="url"] {
 }
 
 .choices button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+#nasuno-presets button { flex: 1 1 0; min-width: 4.6rem; }
 
 #strip-advanced .hint { margin-top: 10px; }
 
@@ -488,8 +512,12 @@ input[type="url"] {
 }
 
 @media (max-width: 560px) {
+  body { padding-bottom: 52px; }
+  .site-footer { padding-left: 10px; padding-right: 10px; }
+  .site-footer p { font-size: min(0.86rem, calc((100vw - 20px) * 16 / 590)); }
   .group-body, .essentials, .bpm { grid-template-columns: 1fr; }
   .presets button { flex: 1 1 calc(33.33% - 4px); max-width: calc(33.33% - 4px); }
+  #nasuno-presets button { flex: 1 1 calc(33.33% - 4px); }
   .actions { flex-direction: column; }
   .actions .ghost { width: 100%; }
   .yt-row { flex-wrap: wrap; }

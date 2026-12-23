@@ -40,11 +40,11 @@ describe("nasuno studio export", () => {
     expect(clampHz(19500, 32000)).toBeCloseTo(14400);
   });
 
-  it("reports the fakeprint band and the ultrasonic notches", () => {
+  it("reports the ultrasonic notches and spectral blend cuts", () => {
     const lines = nasunoStageLines(defaultNasunoSettings(), 44100);
     expect(lines.some((line) => line.includes("19500 Hz"))).toBe(true);
-    expect(lines.some((line) => line.includes("4.2 kHz"))).toBe(true);
-    expect(lines.some((line) => line.includes("1–8 kHz"))).toBe(true);
+    expect(lines.some((line) => line.includes("Spectral blend"))).toBe(true);
+    expect(lines.some((line) => line.includes("NaSuno"))).toBe(false);
   });
 
   it("keeps every published studio knob and live raw control locally", () => {

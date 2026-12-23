@@ -244,7 +244,7 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         kind: "segmented",
         key: "instrumentalMode",
         label: "Instrumental only",
-        hint: "Light removes centered content locally. Hard separation needs Demucs.",
+        hint: "Light removes centered content. Hard separation needs Demucs.",
         options: [
           { value: "off", label: "Off" },
           { value: "light", label: "Light" },
@@ -261,7 +261,7 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         kind: "checkbox",
         key: "autoDetectVocals",
         label: "Auto-detect vocals before lyric bypass",
-        hint: "Fast local heuristic. Skips the model when no vocal is detected.",
+        hint: "Skips the model when no vocal is detected.",
       },
       {
         kind: "checkbox",
@@ -368,7 +368,6 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         step: 16,
         nullable: true,
         placeholder: "off",
-        hint: "Local encode and decode through LameJS.",
       },
       {
         kind: "checkbox",

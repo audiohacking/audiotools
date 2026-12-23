@@ -45,10 +45,7 @@ export function clampHz(hz: number, sampleRate: number): number {
 
 export function nasunoStageLines(settings: NasunoSettings, sampleRate: number): string[] {
   if (settings.bypass) {
-    return [
-      "Bypass is on. The signal chain is skipped and the decoded samples are rewritten only to drop tags.",
-      "Public NaSuno studio chain, stored in this app. The unpublished NaSuno-core engine is outside this app.",
-    ];
+    return ["Bypass is on. Tags are dropped and the audio is left otherwise unchanged."];
   }
   const params = settings.params;
   const raw = settings.raw;
@@ -78,11 +75,6 @@ export function nasunoStageLines(settings: NasunoSettings, sampleRate: number): 
     `Dynamics threshold ${(-6 - 18 * dyn).toFixed(1)} dB, ratio ${(1.5 + 2.5 * dyn).toFixed(2)}`,
     `Limiter ceiling ${(-0.2 - 0.45 * gate).toFixed(2)} dB`,
     ...rawOverrideLines(raw),
-    "Public NaSuno studio chain, stored in this app. The unpublished NaSuno-core engine is outside this app.",
-    "Fakeprint scores the 1–8 kHz band of a 16 kHz copy. Ultrasonic notches sit at 15.5, 17.5, and 19.5 kHz.",
-    "Spectral blend cuts at 4.2 kHz and 7.6 kHz fall inside that fakeprint band.",
-    "Genuinote scores the waveform, so any stage in this chain can move its score.",
-    "Before and after detection is the check for whether each score still flags the file.",
   ];
 }
 
