@@ -60,6 +60,15 @@ h1 {
   font-size: 0.92rem;
 }
 
+.install {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 9px;
+  padding: 6px 10px;
+}
+
 .tabs {
   display: flex;
   flex: none;

@@ -32,6 +32,7 @@ import { changePitch, clampSemitones } from "./audio/pitch";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
 import { downloadYoutube, downloadYoutubeAudio, lookupYoutube, parseYoutubeId, type YoutubeKind, type YoutubeListing } from "./audio/youtube";
 import { installDevApi, localDevHost } from "./dev-api";
+import { bindInstallButton, registerOfflineApp } from "./offline";
 import { linkComparePlayers, mountWavePlayer, toggleVisiblePlayback } from "./audio/wave-player";
 import "./style.css";
 
@@ -99,6 +100,7 @@ app.innerHTML = `
     <div>
       <h1>AudioTools</h1>
       <p class="lede">WASM Audio tools for AI Audio Hackers</p>
+      <button type="button" id="install-app" class="install" hidden>Install app</button>
     </div>
     <div class="tabs" role="tablist" aria-label="Tools">
       <button type="button" role="tab" id="tab-detect" aria-controls="panel-detect" aria-selected="true">Detect</button>
@@ -2370,4 +2372,6 @@ function onWorker(message: WorkerMessage) {
   showReady(message);
 }
 
+bindInstallButton(byId("install-app") as HTMLButtonElement);
+registerOfflineApp();
 if (localDevHost(location.hostname)) installDevApi();
