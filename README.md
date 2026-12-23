@@ -5,7 +5,7 @@
 <img width="600"  alt="image" src="https://github.com/user-attachments/assets/3a9eb68e-8ee7-4e7b-8afc-7187d2e42379" />
 
 
-Launch App from [audiohacking.github.io/audiotools](https://audiohacking.github.io/audiotools/)
+[Launch AudioTools](https://audiohacking.github.io/audiotools/)
 
 - **Detect** check a file for AI signals, tags, and generator watermarks.
 - **Strip** remove tags and watermarks. Accept audio files and ZIP stems.
