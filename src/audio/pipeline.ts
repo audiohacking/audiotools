@@ -1,7 +1,7 @@
 import { demucsCapability, type DemucsCapability } from "../capabilities";
 import { clampSettings, type Settings } from "../presets";
 import { decodeAudio } from "./decode";
-import { separate } from "./demucs";
+import { parseDemucsModel, separate, type DemucsModel } from "./demucs";
 import {
   cancelCenter,
   eqTilt,
@@ -34,6 +34,7 @@ export interface AnonymizeRequest {
   signal?: AbortSignal;
   onProgress?: (update: ProgressUpdate) => void;
   demucs?: DemucsCapability;
+  model?: DemucsModel;
 }
 
 export interface AnonymizeResult {
@@ -150,6 +151,7 @@ export async function anonymize(request: AnonymizeRequest): Promise<AnonymizeRes
       signal,
       yieldFrame,
       needsVocals,
+      model: parseDemucsModel(request.model),
       onModelProgress: (loaded, total) => {
         const sub = total > 0 ? loaded / total : 0;
         emit(

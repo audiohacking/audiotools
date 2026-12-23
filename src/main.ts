@@ -29,6 +29,7 @@ import {
 import { paintCompare, type CompareSection, type DetectSection } from "./audio/report";
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
+import { parseDemucsModel, type DemucsModel } from "./audio/demucs";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
 import { downloadYoutube, downloadYoutubeAudio, lookupYoutube, parseYoutubeId, type YoutubeKind, type YoutubeListing } from "./audio/youtube";
 import { installDevApi, localDevHost } from "./dev-api";
@@ -131,6 +132,11 @@ app.innerHTML = `
           <div class="presets" id="presets" role="radiogroup" aria-label="Preset"></div>
           <p class="copy" id="preset-copy"></p>
           <p class="note" id="capability" hidden></p>
+          <div class="choices" id="anonymize-model" role="group" aria-label="Separation model">
+            <button type="button" data-model="htdemucs" aria-pressed="true">Standard</button>
+            <button type="button" data-model="htdemucs_ft" aria-pressed="false">Fine-tuned</button>
+          </div>
+          <p class="hint" id="anonymize-model-hint"></p>
           <div class="panel" id="speed-panel" hidden>
             <div class="levels" id="levels" role="group" aria-label="Speed-up level"></div>
             <div class="bpm">
@@ -271,6 +277,11 @@ app.innerHTML = `
           <button type="button" data-layout="pair" aria-pressed="false">Vocals and instrumental</button>
         </div>
         <p class="hint" id="split-layout-hint">Drums, bass, other, and vocals, each as its own file.</p>
+        <div class="choices" id="split-model" role="group" aria-label="Separation model">
+          <button type="button" data-model="htdemucs" aria-pressed="true">Standard</button>
+          <button type="button" data-model="htdemucs_ft" aria-pressed="false">Fine-tuned</button>
+        </div>
+        <p class="hint" id="split-model-hint"></p>
         <p class="note" id="split-capability" hidden></p>
         <div class="actions">
           <button class="primary" id="split-run" type="button" disabled>Split stems</button>
@@ -279,7 +290,7 @@ app.innerHTML = `
         <div class="track" id="split-track" hidden><div id="split-bar"></div></div>
         <p class="status" id="split-status" aria-live="polite"></p>
         <section class="stems" id="split-stems" hidden></section>
-        <p class="fine">First use downloads the Demucs model, about 302 MiB. Stems are 44.1 kHz WAV files.</p>
+        <p class="fine">Stems are 44.1 kHz WAV files.</p>
       </div>
     </div>
   </div>
@@ -356,6 +367,48 @@ document.body.insertAdjacentHTML("beforeend", `
     <p>No Cloud. Your files never leave this device. Processing is 100% local WASM/JS</p>
   </footer>
 `);
+
+const MODEL_KEY = "audiotools-demucs";
+let demucsModel: DemucsModel = "htdemucs";
+try {
+  demucsModel = parseDemucsModel(localStorage.getItem(MODEL_KEY));
+} catch {
+  demucsModel = "htdemucs";
+}
+
+function modelHint(model: DemucsModel): string {
+  return model === "htdemucs_ft"
+    ? "First use downloads the fine-tuned fp16 Demucs models, about 660 MB."
+    : "First use downloads the Demucs model, about 302 MiB.";
+}
+
+function paintDemucsModel() {
+  for (const id of ["anonymize-model", "split-model"]) {
+    const row = byId(id);
+    for (const button of row.querySelectorAll<HTMLButtonElement>("button")) {
+      button.setAttribute("aria-pressed", button.dataset.model === demucsModel ? "true" : "false");
+    }
+    byId(`${id}-hint`).textContent = modelHint(demucsModel);
+  }
+}
+
+function bindDemucsModel() {
+  paintDemucsModel();
+  for (const id of ["anonymize-model", "split-model"]) {
+    byId(id).addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLButtonElement) || target.disabled) return;
+      if (target.dataset.model !== "htdemucs" && target.dataset.model !== "htdemucs_ft") return;
+      demucsModel = target.dataset.model;
+      try {
+        localStorage.setItem(MODEL_KEY, demucsModel);
+      } catch {
+        /* The choice still applies for this page. */
+      }
+      paintDemucsModel();
+    });
+  }
+}
 
 const controls = byId("controls");
 const drop = byId("drop");
@@ -487,6 +540,7 @@ applyPreset("moderate");
 bindYoutubeSource("anonymize", chooseFile);
 bindDetect();
 bindStrip();
+bindDemucsModel();
 bindSplit();
 bindPitch();
 bindDownload();
@@ -775,6 +829,7 @@ function start() {
         fileBuffer: copy,
         presetId: selected,
         settings: readSettings(),
+        model: demucsModel,
       },
       [copy],
     );
@@ -811,6 +866,7 @@ async function runLocally(id: number) {
       bytes,
       presetId: selected,
       settings: readSettings(),
+      model: demucsModel,
       signal,
       demucs: capability,
       onProgress: (progress) => {
@@ -1581,6 +1637,7 @@ function bindSplit() {
     splitAbort.hidden = !busy;
     splitTrack.hidden = !busy;
     for (const button of layoutRow.querySelectorAll("button")) (button as HTMLButtonElement).disabled = busy;
+    for (const button of byId("split-model").querySelectorAll("button")) (button as HTMLButtonElement).disabled = busy;
   };
 
   const clearStems = () => {
@@ -1669,6 +1726,7 @@ function bindSplit() {
         fileName: splitFile.name,
         bytes: await splitFile.arrayBuffer(),
         layout,
+        model: demucsModel,
         signal,
         onProgress: (progress) => {
           if (id !== splitJob) return;
@@ -1766,7 +1824,7 @@ function bindSplit() {
       };
       const copy = buffer.slice(0);
       splitWorker.postMessage(
-        { id, task: "split", fileName: current.name, fileBuffer: copy, layout: currentLayout },
+        { id, task: "split", fileName: current.name, fileBuffer: copy, layout: currentLayout, model: demucsModel },
         [copy],
       );
     });
@@ -2130,14 +2188,19 @@ function bindDownload() {
   let kind: YoutubeKind = "audio";
   let listing: YoutubeListing | null = null;
   let lookupTimer = 0;
+  let ready = false;
 
   const optionsFor = (next: YoutubeKind) => (next === "video" ? listing?.video : listing?.audio) ?? [];
+
+  const paintRun = () => {
+    runButton.textContent = ready ? "Download" : kind === "video" ? "Fetch video" : "Fetch audio";
+  };
 
   const paintKind = () => {
     for (const button of kindRow.querySelectorAll<HTMLButtonElement>("button")) {
       button.setAttribute("aria-pressed", button.dataset.kind === kind ? "true" : "false");
     }
-    runButton.textContent = kind === "video" ? "Fetch video" : "Fetch audio";
+    paintRun();
     const options = optionsFor(kind);
     const previous = qualitySelect.value;
     qualitySelect.replaceChildren();
@@ -2161,6 +2224,8 @@ function bindDownload() {
   };
 
   const clearPreview = () => {
+    ready = false;
+    paintRun();
     result.hidden = true;
     player.host.hidden = true;
     player.pause();
@@ -2202,12 +2267,20 @@ function bindDownload() {
     }
     status.textContent = media.fromCache ? "Loaded from cache." : media.kind === "video" ? "Video ready." : "Audio ready.";
     status.className = "status";
+    ready = true;
+    paintRun();
     setBusy(false);
+  };
+
+  const saveReady = () => {
+    if (!ready || !download.href) return;
+    download.click();
   };
 
   const lookup = () => {
     const input = urlInput.value.trim();
     listing = null;
+    clearPreview();
     paintKind();
     if (!input) {
       status.textContent = "";
@@ -2244,6 +2317,10 @@ function bindDownload() {
   };
 
   const start = () => {
+    if (ready) {
+      saveReady();
+      return;
+    }
     const input = urlInput.value.trim();
     if (!parseYoutubeId(input)) {
       listing = null;
@@ -2292,6 +2369,7 @@ function bindDownload() {
     const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
     if (!(button instanceof HTMLButtonElement) || (button.dataset.kind !== "audio" && button.dataset.kind !== "video")) return;
     kind = button.dataset.kind;
+    clearPreview();
     paintKind();
     if (listing) {
       const count = optionsFor(kind).length;
@@ -2301,9 +2379,13 @@ function bindDownload() {
   });
   urlInput.addEventListener("input", () => {
     listing = null;
+    clearPreview();
     paintKind();
     window.clearTimeout(lookupTimer);
     lookupTimer = window.setTimeout(lookup, 350);
+  });
+  qualitySelect.addEventListener("change", () => {
+    clearPreview();
   });
   runButton.addEventListener("click", start);
   urlInput.addEventListener("keydown", (event) => {
@@ -2315,6 +2397,7 @@ function bindDownload() {
   abortButton.addEventListener("click", () => {
     abortController?.abort();
     job += 1;
+    clearPreview();
     setBusy(false);
     status.textContent = "Fetch aborted.";
     status.className = "status";

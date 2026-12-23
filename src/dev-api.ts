@@ -4,6 +4,7 @@ import { changePitch, clampSemitones } from "./audio/pitch";
 import { decodeAudio } from "./audio/decode";
 import { inspectAudio } from "./audio/inspect";
 import { resampleOffline } from "./audio/render";
+import { parseDemucsModel, type DemucsModel } from "./audio/demucs";
 import { splitStems, type StemLayout } from "./audio/split";
 import { resolveNasunoSettings, type NasunoPresetId, type NasunoRawOverrides, type NasunoSettings } from "./audio/nasuno-controls";
 import type { NasunoParams } from "./audio/nasuno";
@@ -190,7 +191,7 @@ export interface OnusApi {
   abort(): void;
   inspect(input?: AudioInput, fileName?: string): Promise<AudioStats>;
   correlate(left: AudioInput, right: AudioInput, names?: { left?: string; right?: string }): Promise<Correlation>;
-  anonymize(options?: { input?: AudioInput; fileName?: string; preset?: PresetId; settings?: Partial<Settings> }): Promise<{
+  anonymize(options?: { input?: AudioInput; fileName?: string; preset?: PresetId; settings?: Partial<Settings>; model?: DemucsModel }): Promise<{
     fileName: string;
     wav: ArrayBuffer;
     url: string;
@@ -198,7 +199,7 @@ export interface OnusApi {
     log: string[];
     stats: AudioStats;
   }>;
-  split(options?: { input?: AudioInput; fileName?: string; layout?: StemLayout }): Promise<{
+  split(options?: { input?: AudioInput; fileName?: string; layout?: StemLayout; model?: DemucsModel }): Promise<{
     note: string;
     stems: Array<{ id: string; label: string; fileName: string; wav: ArrayBuffer; url: string; stats: AudioStats }>;
   }>;
@@ -288,6 +289,7 @@ export function installDevApi(): OnusApi {
         bytes: audio.bytes.slice(0),
         presetId: preset,
         settings,
+        model: parseDemucsModel(options.model),
         signal: beginJob(),
         demucs: demucsCapability(),
       });
@@ -306,6 +308,7 @@ export function installDevApi(): OnusApi {
         fileName: audio.fileName,
         bytes: audio.bytes.slice(0),
         layout: options.layout === "pair" ? "pair" : "four",
+        model: parseDemucsModel(options.model),
         signal: beginJob(),
       });
       const stems = [];

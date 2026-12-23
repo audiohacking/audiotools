@@ -1,5 +1,6 @@
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch } from "./audio/pitch";
+import { parseDemucsModel, type DemucsModel } from "./audio/demucs";
 import { splitStems, type StemLayout } from "./audio/split";
 import { demucsCapability } from "./capabilities";
 import type { Settings } from "./presets";
@@ -16,6 +17,7 @@ interface StartMessage {
   fileBuffer: ArrayBuffer;
   presetId: string;
   settings: Record<string, unknown>;
+  model?: DemucsModel;
 }
 
 interface SplitMessage {
@@ -24,6 +26,7 @@ interface SplitMessage {
   fileName: string;
   fileBuffer: ArrayBuffer;
   layout: StemLayout;
+  model?: DemucsModel;
 }
 
 interface PitchMessage {
@@ -112,6 +115,7 @@ scope.addEventListener("message", (event) => {
       fileName: data.fileName,
       bytes: data.fileBuffer,
       layout: data.layout,
+      model: parseDemucsModel(data.model),
       signal,
       onProgress: (progress) => post({ id: data.id, type: "progress", progress }),
     })
@@ -153,6 +157,7 @@ scope.addEventListener("message", (event) => {
     bytes: data.fileBuffer,
     presetId: data.presetId,
     settings: data.settings as Partial<Settings>,
+    model: parseDemucsModel(data.model),
     signal,
     demucs: demucsCapability(),
     onProgress: (progress: ProgressUpdate) => {

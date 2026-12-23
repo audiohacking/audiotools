@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { DEMUCS_CHUNK, DEMUCS_OVERLAP, sumStemChannels, transitionWindow } from "../src/audio/demucs";
+import {
+  DEMUCS_CHUNK,
+  DEMUCS_FT_BYTES,
+  DEMUCS_FT_FILES,
+  DEMUCS_OVERLAP,
+  parseDemucsModel,
+  sumStemChannels,
+  transitionWindow,
+} from "../src/audio/demucs";
 import { stemFileName } from "../src/audio/split";
 
 describe("stem split", () => {
   it("names each stem from the source file", () => {
     expect(stemFileName("Night Drive.mp3", "vocals")).toBe("night_drive_vocals.wav");
     expect(stemFileName("???.wav", "drums")).toBe("track_drums.wav");
+  });
+
+  it("keeps the standard model unless fine-tuned is requested", () => {
+    expect(parseDemucsModel(undefined)).toBe("htdemucs");
+    expect(parseDemucsModel("htdemucs_ft")).toBe("htdemucs_ft");
+    expect(DEMUCS_FT_FILES).toHaveLength(4);
+    expect(DEMUCS_FT_BYTES).toBe(662450544);
   });
 
   it("uses a quarter-chunk triangular overlap for Demucs", () => {

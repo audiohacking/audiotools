@@ -1,5 +1,5 @@
 import { decodeAudio } from "./decode";
-import { separateSources, sumStemChannels, type StemName } from "./demucs";
+import { parseDemucsModel, separateSources, sumStemChannels, type DemucsModel, type StemName } from "./demucs";
 import { encodeWav } from "./wav";
 
 export type StemLayout = "four" | "pair";
@@ -47,6 +47,7 @@ export async function splitStems(request: {
   fileName: string;
   bytes: ArrayBuffer;
   layout: StemLayout;
+  model?: DemucsModel;
   signal?: AbortSignal;
   onProgress?: (progress: SplitProgress) => void;
 }): Promise<SplitResult> {
@@ -57,6 +58,7 @@ export async function splitStems(request: {
   throwIfAborted(request.signal);
   const separated = await separateSources(decoded.channels, decoded.sampleRate, {
     signal: request.signal,
+    model: parseDemucsModel(request.model),
     yieldFrame: () => new Promise((resolve) => setTimeout(resolve, 0)),
     onModelProgress: (loaded, total) => {
       const sub = total > 0 ? loaded / total : 0;
