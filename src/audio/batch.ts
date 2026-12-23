@@ -129,7 +129,7 @@ export async function processBatch(
 
 export function batchReport(items: BatchItem[]): string {
   const lines = [
-    "ONUS Tools strip",
+    "AudioTools strip",
     "Settings: Standard, Hash wow 2 cents",
     "Percussion noise floor 0.0002. Bass noise floor 0.0005. Drums noise floor 0.0001.",
     "",

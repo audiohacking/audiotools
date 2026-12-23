@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 npm run build
 
-APP="$ROOT/release/ONUS-Tools.app"
+APP="$ROOT/release/AudioTools.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/www"
 
@@ -26,11 +26,11 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>ONUS-Tools</string>
+  <string>AudioTools</string>
   <key>CFBundleDisplayName</key>
-  <string>ONUS-Tools</string>
+  <string>AudioTools</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.audiohacking.onus-tools</string>
+  <string>io.github.audiohacking.audiotools</string>
   <key>CFBundleVersion</key>
   <string>0.1.0</string>
   <key>CFBundleShortVersionString</key>
@@ -49,6 +49,6 @@ EOF
 
 codesign --force --sign - "$APP/Contents/MacOS/onus-serve"
 codesign --force --sign - "$APP"
-ditto -c -k --keepParent "$APP" "$ROOT/release/ONUS-Tools-mac.zip"
+ditto -c -k --keepParent "$APP" "$ROOT/release/AudioTools-mac.zip"
 echo "Built $APP"
-echo "Zip: $ROOT/release/ONUS-Tools-mac.zip"
+echo "Zip: $ROOT/release/AudioTools-mac.zip"

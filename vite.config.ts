@@ -85,8 +85,8 @@ function copyOrtAssets(): Plugin {
 }
 
 export default defineConfig({
-  // Project Pages live at /onus-tools/. Local dev and preview stay at /.
-  base: process.env.GITHUB_PAGES === "true" ? "/onus-tools/" : "/",
+  // Project Pages live at /audiotools/. Local dev and preview stay at /.
+  base: process.env.GITHUB_PAGES === "true" ? "/audiotools/" : "/",
   plugins: [copyOrtAssets(), ...(process.env.GITHUB_PAGES === "true" ? [] : [localAudioFiles()])],
   optimizeDeps: { exclude: ["onnxruntime-web"] },
   worker: { format: "es" },

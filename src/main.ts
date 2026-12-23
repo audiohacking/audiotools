@@ -97,7 +97,7 @@ const logLines: string[] = [];
 app.innerHTML = `
   <header class="top">
     <div>
-      <h1>ONUS Tools</h1>
+      <h1>AudioTools</h1>
       <p class="lede">WASM Audio tools for AI Audio Hackers</p>
     </div>
     <div class="tabs" role="tablist" aria-label="Tools">

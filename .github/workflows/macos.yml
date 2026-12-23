@@ -32,8 +32,8 @@ jobs:
       - name: Upload app
         uses: actions/upload-artifact@v4
         with:
-          name: ONUS-Tools-mac
-          path: release/ONUS-Tools-mac.zip
+          name: AudioTools-mac
+          path: release/AudioTools-mac.zip
           if-no-files-found: error
       - name: Publish GitHub release
         env:
@@ -43,13 +43,13 @@ jobs:
           cat > "$notes" <<'EOF'
           Double-clickable Mac app for Apple silicon and Intel.
 
-          Unzip `ONUS-Tools-mac.zip` and open `ONUS-Tools.app`. The first time, use the Finder shortcut menu and choose Open. Leave the Quit dialog up while the page is open. Audio stays on this computer.
+          Unzip `AudioTools-mac.zip` and open `AudioTools.app`. The first time, use the Finder shortcut menu and choose Open. Leave the Quit dialog up while the page is open. Audio stays on this computer.
 
-          Web version: https://audiohacking.github.io/onus-tools/
+          Web version: https://audiohacking.github.io/audiotools/
           EOF
           gh release delete macos --yes --cleanup-tag || true
-          gh release create macos release/ONUS-Tools-mac.zip \
+          gh release create macos release/AudioTools-mac.zip \
             --target "${{ github.sha }}" \
-            --title "ONUS-Tools for Mac" \
+            --title "AudioTools for Mac" \
             --latest \
             --notes-file "$notes"

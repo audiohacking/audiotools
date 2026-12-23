@@ -32,7 +32,7 @@ jobs:
       - name: Build
         run: npm run build
         env:
-          # Project site: https://audiohacking.github.io/onus-tools/
+          # Project site: https://audiohacking.github.io/audiotools/
           # Pages cannot send COOP/COEP, so Demucs runs on one WASM thread.
           GITHUB_PAGES: "true"
       - name: Upload artifact
