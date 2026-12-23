@@ -1,7 +1,7 @@
 import { detectFakeprint, fakeprintSection, type FakeprintResult } from "./fakeprint";
 import { detectGenuinote, genuinoteSection, type GenuinoteResult } from "./genuinote";
 import { listFileMarks, type FileMarks } from "./metadata";
-import type { DetectSection, DiffLine } from "./report";
+import type { CompareRow, CompareSection, DetectSection } from "./report";
 
 export interface InspectResult {
   fakeprint: FakeprintResult;
@@ -42,29 +42,16 @@ export function inspectStatus(result: InspectResult): string {
   return `${fakeText}. Genuinote ${result.genuinote.score} · ${label(result.genuinote.verdict)}.${tagText}`;
 }
 
-export function inspectDiff(before: InspectResult, after: InspectResult): DiffLine[] {
-  const lines: DiffLine[] = [
-    { kind: "file-old", text: "--- before" },
-    { kind: "file-new", text: "+++ after" },
-  ];
+export function inspectCompare(before: InspectResult, after: InspectResult): CompareSection[] {
   const beforeSections = inspectSections(before);
   const afterSections = inspectSections(after);
-  for (let index = 0; index < beforeSections.length; index += 1) {
-    const previous = beforeSections[index];
-    const next = afterSections[index];
-    lines.push({ kind: "hunk", text: `@@ ${previous.title} @@` });
-    lines.push(...diffLines(sectionLines(previous), sectionLines(next)));
-  }
-  return lines;
+  return beforeSections.map((section, index) => ({
+    title: section.title,
+    rows: alignRows(section.lines, afterSections[index]?.lines ?? []),
+  }));
 }
 
-function sectionLines(section: DetectSection): string[] {
-  if (section.title === "Tags" && section.lines[0] === "No metadata tags found") return [];
-  if (section.title === "File markers" && section.lines[0] === "No generator name markers found") return [];
-  return section.lines;
-}
-
-function diffLines(before: string[], after: string[]): DiffLine[] {
+function alignRows(before: string[], after: string[]): CompareRow[] {
   const rows = before.length;
   const cols = after.length;
   const table = Array.from({ length: rows + 1 }, () => new Array<number>(cols + 1).fill(0));
@@ -73,32 +60,59 @@ function diffLines(before: string[], after: string[]): DiffLine[] {
       table[i][j] = before[i] === after[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
     }
   }
-  const lines: DiffLine[] = [];
+  const aligned: CompareRow[] = [];
   let i = 0;
   let j = 0;
   while (i < rows && j < cols) {
     if (before[i] === after[j]) {
-      lines.push({ kind: "context", text: ` ${before[i]}` });
+      aligned.push({ before: before[i], after: after[j], changed: false });
       i += 1;
       j += 1;
     } else if (table[i + 1][j] >= table[i][j + 1]) {
-      lines.push({ kind: "del", text: `-${before[i]}` });
+      aligned.push({ before: before[i], after: "", changed: true });
       i += 1;
     } else {
-      lines.push({ kind: "add", text: `+${after[j]}` });
+      aligned.push({ before: "", after: after[j], changed: true });
       j += 1;
     }
   }
   while (i < rows) {
-    lines.push({ kind: "del", text: `-${before[i]}` });
+    aligned.push({ before: before[i], after: "", changed: true });
     i += 1;
   }
   while (j < cols) {
-    lines.push({ kind: "add", text: `+${after[j]}` });
+    aligned.push({ before: "", after: after[j], changed: true });
     j += 1;
   }
-  if (lines.length === 0) lines.push({ kind: "context", text: " none" });
-  return lines;
+  return pairChanges(aligned);
+}
+
+function pairChanges(rows: CompareRow[]): CompareRow[] {
+  const paired: CompareRow[] = [];
+  let index = 0;
+  while (index < rows.length) {
+    const row = rows[index];
+    if (!(row.changed && row.before && !row.after)) {
+      paired.push(row);
+      index += 1;
+      continue;
+    }
+    const removed: string[] = [];
+    while (index < rows.length && rows[index].changed && rows[index].before && !rows[index].after) {
+      removed.push(rows[index].before);
+      index += 1;
+    }
+    const added: string[] = [];
+    while (index < rows.length && rows[index].changed && !rows[index].before && rows[index].after) {
+      added.push(rows[index].after);
+      index += 1;
+    }
+    const count = Math.max(removed.length, added.length);
+    for (let offset = 0; offset < count; offset += 1) {
+      paired.push({ before: removed[offset] ?? "", after: added[offset] ?? "", changed: true });
+    }
+  }
+  return paired;
 }
 
 function label(verdict: GenuinoteResult["verdict"]): string {

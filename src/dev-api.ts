@@ -7,7 +7,7 @@ import { resampleOffline } from "./audio/render";
 import { splitStems, type StemLayout } from "./audio/split";
 import { resolveNasunoSettings, type NasunoPresetId, type NasunoRawOverrides, type NasunoSettings } from "./audio/nasuno-controls";
 import type { NasunoParams } from "./audio/nasuno";
-import { stripAudio, type StripMode } from "./audio/strip";
+import { stripAudio } from "./audio/strip";
 import { downloadYoutubeAudio } from "./audio/youtube";
 import { presetSettings, type PresetId, type Settings } from "./presets";
 
@@ -213,7 +213,6 @@ export interface OnusApi {
   strip(options?: {
     input?: AudioInput;
     fileName?: string;
-    mode?: StripMode;
     preset?: NasunoPresetId;
     bypass?: boolean;
     params?: Partial<NasunoParams>;
@@ -225,9 +224,8 @@ export interface OnusApi {
     url: string;
     removed: string[];
     rewritten: boolean;
-    mode: StripMode;
     stages: string[];
-    settings: NasunoSettings | null;
+    settings: NasunoSettings;
     stats: AudioStats;
   }>;
   detect(options?: { input?: AudioInput; fileName?: string }): Promise<Awaited<ReturnType<typeof inspectAudio>>>;
@@ -244,7 +242,7 @@ export function installDevApi(): OnusApi {
         "onus.split()",
         "onus.anonymize({ preset: 'moderate' })",
         "onus.pitch(-2)",
-        "onus.strip({ mode: 'signals', preset: 'deepClean' })",
+        "onus.strip({ preset: 'deepClean' })",
         "onus.detect()",
         "onus.youtube('https://www.youtube.com/watch?v=jNQXAC9IVRw')",
         "onus.correlate(left, right)",
@@ -345,7 +343,7 @@ export function installDevApi(): OnusApi {
         params: options.params,
         raw: options.raw,
       });
-      const result = await stripAudio(audio.bytes.slice(0), audio.fileName, options.mode ?? "signals", settings);
+      const result = await stripAudio(audio.bytes.slice(0), audio.fileName, settings);
       return {
         fileName: result.fileName,
         mime: result.mime,
@@ -353,7 +351,6 @@ export function installDevApi(): OnusApi {
         url: rememberUrl(result.bytes, result.mime),
         removed: result.removed,
         rewritten: result.rewritten,
-        mode: result.mode,
         stages: result.stages,
         settings: result.settings,
         stats: await statsFor({ fileName: result.fileName, mimeType: result.mime, bytes: result.bytes }),

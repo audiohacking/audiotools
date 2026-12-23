@@ -9,7 +9,7 @@ import {
   GENUINOTE_CLIP,
   GENUINOTE_SHA256,
 } from "../src/audio/genuinote";
-import { inspectDiff, inspectSections, inspectStatus, type InspectResult } from "../src/audio/inspect";
+import { inspectCompare, inspectSections, inspectStatus, type InspectResult } from "../src/audio/inspect";
 import { listFileMarks } from "../src/audio/metadata";
 
 describe("genuinote scoring", () => {
@@ -76,14 +76,14 @@ describe("detection report", () => {
     expect(inspectStatus(result(90, []))).toContain("Genuinote 90");
   });
 
-  it("shows a git-style diff of scores and removed tags", () => {
-    const lines = inspectDiff(result(90, ["ID3 title: Hello"]), result(41, []));
-    expect(lines[0]).toEqual({ kind: "file-old", text: "--- before" });
-    expect(lines[1]).toEqual({ kind: "file-new", text: "+++ after" });
-    expect(lines.some((line) => line.kind === "del" && line.text.includes("Genuinote score 90"))).toBe(true);
-    expect(lines.some((line) => line.kind === "add" && line.text.includes("Genuinote score 41"))).toBe(true);
-    expect(lines.some((line) => line.kind === "del" && line.text.includes("ID3 title: Hello"))).toBe(true);
-    expect(lines.some((line) => line.kind === "context" && line.text.includes("Threshold 50%"))).toBe(true);
+  it("pairs before and after scores and removed tags", () => {
+    const sections = inspectCompare(result(90, ["ID3 title: Hello"]), result(41, []));
+    const genuinote = sections.find((section) => section.title === "Genuinote");
+    const tags = sections.find((section) => section.title === "Tags");
+    const fakeprint = sections.find((section) => section.title === "AI music");
+    expect(genuinote?.rows.some((row) => row.changed && row.before.includes("Genuinote score 90") && row.after.includes("Genuinote score 41"))).toBe(true);
+    expect(tags?.rows.some((row) => row.changed && row.before === "ID3 title: Hello" && row.after === "No metadata tags found")).toBe(true);
+    expect(fakeprint?.rows.some((row) => !row.changed && row.before.includes("Threshold 50%"))).toBe(true);
   });
 
   it("finds a Suno name marker without treating audio as Udio", () => {

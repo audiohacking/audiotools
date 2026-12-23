@@ -1,14 +1,3 @@
-import { decodeAudio } from "./decode";
-import { encodeWav } from "./wav";
-
-export interface StripResult {
-  bytes: ArrayBuffer;
-  fileName: string;
-  mime: string;
-  removed: string[];
-  rewritten: boolean;
-}
-
 interface ContainerStrip {
   bytes: Uint8Array;
   extension: string;
@@ -18,29 +7,6 @@ interface ContainerStrip {
 
 const DROP_MP4 = new Set(["udta", "meta", "ilst"]);
 const MP4_CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts", "moof", "traf", "mvex"]);
-
-export async function stripMetadata(fileBytes: ArrayBuffer, fileName: string): Promise<StripResult> {
-  const bytes = new Uint8Array(fileBytes);
-  const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
-  const direct = stripKnownContainer(bytes, extension);
-  if (direct) {
-    return {
-      bytes: copyBuffer(direct.bytes),
-      fileName: cleanedName(fileName, direct.extension),
-      mime: direct.mime,
-      removed: direct.removed,
-      rewritten: false,
-    };
-  }
-  const decoded = await decodeAudio(fileBytes, fileName);
-  return {
-    bytes: encodeWav(decoded.channels, decoded.sampleRate),
-    fileName: cleanedName(fileName, "wav"),
-    mime: "audio/wav",
-    removed: ["Container tags were discarded by rewriting to a metadata-free WAV."],
-    rewritten: true,
-  };
-}
 
 export interface FileMarks {
   tags: string[];
@@ -660,11 +626,6 @@ function isMp3(bytes: Uint8Array, extension: string): boolean {
   return extension === "mp3";
 }
 
-function cleanedName(fileName: string, extension: string): string {
-  const stem = fileName.replace(/\.[^/.]+$/, "").replace(/[\\/]/g, "") || "audio";
-  return `${stem}_clean.${extension}`;
-}
-
 function ascii(bytes: Uint8Array, offset: number, length: number): string {
   let text = "";
   for (let index = 0; index < length && offset + index < bytes.length; index += 1) {
@@ -742,10 +703,4 @@ function concat(parts: Uint8Array[]): Uint8Array {
     offset += part.length;
   }
   return out;
-}
-
-function copyBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(copy).set(bytes);
-  return copy;
 }

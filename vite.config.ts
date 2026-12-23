@@ -38,17 +38,19 @@ function localAudioFiles(): Plugin {
         return;
       }
       const filePath = url.searchParams.get("path") ?? "";
-      const type = AUDIO_TYPES[extname(filePath).toLowerCase()];
+      const extension = extname(filePath).toLowerCase();
+      const type = extension === ".zip" ? "application/zip" : AUDIO_TYPES[extension];
+      const limit = extension === ".zip" ? 1024 * 1024 * 1024 : 250 * 1024 * 1024;
       if (!isAbsolute(filePath) || !type) {
         res.statusCode = 400;
-        res.end("Pass an absolute audio path.");
+        res.end("Pass an absolute audio or ZIP path.");
         return;
       }
       try {
         const info = statSync(filePath);
-        if (!info.isFile() || info.size > 250 * 1024 * 1024) {
+        if (!info.isFile() || info.size > limit) {
           res.statusCode = 400;
-          res.end("That path is not a readable audio file under 250 MB.");
+          res.end(extension === ".zip" ? "That path is not a readable ZIP under 1 GB." : "That path is not a readable audio file under 250 MB.");
           return;
         }
         res.setHeader("Content-Type", type);

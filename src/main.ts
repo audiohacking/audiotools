@@ -13,25 +13,26 @@ import {
   type PresetId,
   type Settings,
 } from "./presets";
-import { inspectAudio, inspectDiff, inspectSections, inspectStatus } from "./audio/inspect";
+import { inspectAudio, inspectCompare, inspectSections, inspectStatus } from "./audio/inspect";
 import { listFileMarks } from "./audio/metadata";
-import { stripAudio, type StripMode } from "./audio/strip";
+import { BATCH_SETTINGS, finishStemAudio, processBatch, stemStripDefault } from "./audio/batch";
+import { stripAudio } from "./audio/strip";
 import {
   NASUNO_KNOBS,
   NASUNO_PRESETS,
   NASUNO_RAW_CONTROLS,
-  defaultNasunoSettings,
   nasunoSettingsFromPreset,
   type NasunoPresetId,
   type NasunoRawKey,
   type NasunoSettings,
 } from "./audio/nasuno-controls";
-import { paintDiff, type DetectSection, type DiffLine } from "./audio/report";
+import { paintCompare, type CompareSection, type DetectSection } from "./audio/report";
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
 import { downloadYoutubeAudio } from "./audio/youtube";
 import { installDevApi, localDevHost } from "./dev-api";
+import { linkComparePlayers, mountWavePlayer, toggleVisiblePlayback } from "./audio/wave-player";
 import "./style.css";
 
 const PRIMARY_KEYS = new Set(["pitchSemitones", "speedFactor"]);
@@ -100,15 +101,15 @@ app.innerHTML = `
       <p class="lede">WASM Audio tools for AI Audio Hackers</p>
     </div>
     <div class="tabs" role="tablist" aria-label="Tools">
-      <button type="button" role="tab" id="tab-anonymize" aria-controls="panel-anonymize" aria-selected="true">Anonymize</button>
-      <button type="button" role="tab" id="tab-detect" aria-controls="panel-detect" aria-selected="false">Detect</button>
+      <button type="button" role="tab" id="tab-detect" aria-controls="panel-detect" aria-selected="true">Detect</button>
       <button type="button" role="tab" id="tab-strip" aria-controls="panel-strip" aria-selected="false">Strip</button>
-      <button type="button" role="tab" id="tab-split" aria-controls="panel-split" aria-selected="false">Split stems</button>
+      <button type="button" role="tab" id="tab-anonymize" aria-controls="panel-anonymize" aria-selected="false">Anonymize</button>
+      <button type="button" role="tab" id="tab-split" aria-controls="panel-split" aria-selected="false">Split</button>
       <button type="button" role="tab" id="tab-pitch" aria-controls="panel-pitch" aria-selected="false">Pitch</button>
-      <button type="button" role="tab" id="tab-download" aria-controls="panel-download" aria-selected="false">YT audio</button>
+      <button type="button" role="tab" id="tab-download" aria-controls="panel-download" aria-selected="false">YT</button>
     </div>
   </header>
-  <div id="panel-anonymize" role="tabpanel" aria-labelledby="tab-anonymize">
+  <div id="panel-anonymize" role="tabpanel" aria-labelledby="tab-anonymize" hidden>
     <div class="workspace">
       <div class="stage" id="controls">
         <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose an audio file">
@@ -147,6 +148,7 @@ app.innerHTML = `
         </details>
       </div>
       <aside class="dock">
+        <div id="player" class="wave-player" hidden></div>
         <p class="dock-idle" id="dock-idle">The finished file shows up here.</p>
         <div class="track" id="track" hidden><div id="bar"></div></div>
         <p class="status" id="status" aria-live="polite"></p>
@@ -154,14 +156,13 @@ app.innerHTML = `
         <section class="result" id="result" hidden>
           <h2>Anonymization complete</h2>
           <p>Your anonymized track is ready!</p>
-          <audio id="player" controls></audio>
           <p><a id="download" download>Download now</a></p>
           <ul class="notes" id="notes"></ul>
         </section>
       </aside>
     </div>
   </div>
-  <div id="panel-detect" role="tabpanel" aria-labelledby="tab-detect" hidden>
+  <div id="panel-detect" role="tabpanel" aria-labelledby="tab-detect">
     <div class="workspace">
       <div class="stage">
         <div class="drop" id="detect-drop" tabindex="0" role="button" aria-label="Choose an audio file to inspect">
@@ -192,24 +193,20 @@ app.innerHTML = `
   <div id="panel-strip" role="tabpanel" aria-labelledby="tab-strip" hidden>
     <div class="workspace">
       <div class="stage">
-        <div class="drop" id="strip-drop" tabindex="0" role="button" aria-label="Choose an audio file to strip">
+        <div class="drop" id="strip-drop" tabindex="0" role="button" aria-label="Choose audio or a ZIP of stems to strip">
           <div>
             <strong id="strip-title">Drop a file here</strong>
-            <span class="muted" id="strip-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
+            <span class="muted" id="strip-hint">or click to browse · audio, or a ZIP of MP3/WAV stems</span>
           </div>
           <span class="drop-actions">
             <button class="drop-action" id="strip-source-download" type="button" hidden>Download</button>
             <button class="drop-action" id="strip-action" type="button">Browse</button>
           </span>
         </div>
-        <input id="strip-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        <input id="strip-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,.zip,audio/*,application/zip" hidden />
         ${youtubeSource("strip")}
         <p class="file-meta" id="strip-meta"></p>
         <section class="report file-tags" id="strip-tags" hidden></section>
-        <div class="choices" id="strip-mode" role="group" aria-label="Strip mode">
-          <button type="button" data-mode="signals" aria-pressed="true">Watermarks and Tags</button>
-          <button type="button" data-mode="tags" aria-pressed="false">Tags only</button>
-        </div>
         <div class="choices" id="nasuno-presets" role="group" aria-label="Strip preset"></div>
         <details id="strip-advanced" class="advanced">
           <summary>Advanced settings</summary>
@@ -230,6 +227,17 @@ app.innerHTML = `
         <div class="actions">
           <button class="primary" id="strip-run" type="button" disabled>Strip</button>
         </div>
+        <section class="stems" id="strip-stems" hidden></section>
+        <div id="strip-players" class="compare-players" hidden>
+          <div class="compare-track">
+            <span class="compare-track-label">Before</span>
+            <div id="strip-before-player"></div>
+          </div>
+          <div class="compare-track">
+            <span class="compare-track-label">After</span>
+            <div id="strip-after-player"></div>
+          </div>
+        </div>
         <section class="report" id="strip-report" hidden></section>
       </div>
       <aside class="dock">
@@ -239,7 +247,6 @@ app.innerHTML = `
           <h2 id="strip-result-title">Stripped</h2>
           <p id="strip-summary"></p>
           <ul class="notes" id="strip-removed"></ul>
-          <audio id="strip-player" controls></audio>
           <p class="result-actions">
             <a id="strip-download" download>Download now</a>
             <button class="ghost" id="strip-reuse" type="button">Use this file</button>
@@ -311,13 +318,13 @@ app.innerHTML = `
         </div>
       </div>
       <aside class="dock">
+        <div id="pitch-player" class="wave-player" hidden></div>
         <p class="dock-idle" id="pitch-idle">The pitched file shows up here.</p>
         <div class="track" id="pitch-track" hidden><div id="pitch-bar"></div></div>
         <p class="status" id="pitch-status" aria-live="polite"></p>
         <section class="result" id="pitch-result" hidden>
           <h2>Pitch shifted</h2>
           <p id="pitch-summary"></p>
-          <audio id="pitch-player" controls></audio>
           <p><a id="pitch-download" download>Download now</a></p>
         </section>
       </aside>
@@ -335,13 +342,13 @@ app.innerHTML = `
         </div>
       </div>
       <aside class="dock">
+        <div id="download-player" class="wave-player" hidden></div>
         <p class="dock-idle" id="download-idle">The fetched audio shows up here.</p>
         <div class="track" id="download-track" hidden><div id="download-bar"></div></div>
         <p class="status" id="download-status" aria-live="polite"></p>
         <section class="result" id="download-result" hidden>
           <h2>Audio ready</h2>
           <p id="download-summary"></p>
-          <audio id="download-player" controls></audio>
           <p><a id="download-file" download>Download now</a></p>
         </section>
         <p class="fine">If this fails, try again later.</p>
@@ -384,7 +391,7 @@ const bar = byId("bar") as HTMLDivElement;
 const status = byId("status");
 const logNode = byId("log");
 const result = byId("result");
-const player = byId("player") as HTMLAudioElement;
+const player = mountWavePlayer(byId("player"));
 const download = byId("download") as HTMLAnchorElement;
 const notes = byId("notes");
 
@@ -490,6 +497,14 @@ bindStrip();
 bindSplit();
 bindPitch();
 bindDownload();
+
+window.addEventListener("keydown", (event) => {
+  if (event.code !== "Space" || event.repeat) return;
+  const target = event.target;
+  if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']")) return;
+  if (!toggleVisiblePlayback()) return;
+  event.preventDefault();
+}, true);
 
 function byId(id: string): HTMLElement {
   const node = document.getElementById(id);
@@ -740,6 +755,8 @@ function pushLog(line: string) {
 function start() {
   if (!file) return;
   result.hidden = true;
+  player.host.hidden = true;
+  player.pause();
   logLines.length = 0;
   lastPhase = "";
   logNode.hidden = true;
@@ -835,7 +852,6 @@ function showReady(message: { name: string; wav: ArrayBuffer; notes: string[]; l
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   const blob = new Blob([message.wav], { type: "audio/wav" });
   objectUrl = URL.createObjectURL(blob);
-  player.src = objectUrl;
   download.href = objectUrl;
   download.download = message.name;
   download.textContent = `Download now · ${message.name}`;
@@ -847,26 +863,35 @@ function showReady(message: { name: string; wav: ArrayBuffer; notes: string[]; l
   }
   result.hidden = false;
   dockIdle.hidden = true;
-  void player.play().catch(() => {});
+  player.host.hidden = false;
+  void player.load(objectUrl).catch(() => {});
 }
 
 async function showFileTags(target: HTMLElement, file: File, current: () => boolean) {
   const bytes = await file.arrayBuffer();
   if (!current()) return;
   const marks = listFileMarks(bytes, file.name);
-  renderReport(target, [
-    {
-      title: "Tags",
-      lines: marks.tags.length ? marks.tags : ["No readable tags found"],
-    },
-  ]);
+  target.replaceChildren();
+  if (marks.tags.length === 0) {
+    target.hidden = true;
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "tag-list";
+  for (const tag of marks.tags) {
+    const item = document.createElement("li");
+    item.textContent = tag;
+    list.append(item);
+  }
+  target.append(list);
+  target.hidden = false;
 }
 
-function renderStripReport(target: HTMLElement, diff: DiffLine[], sections: DetectSection[]) {
+function renderStripReport(target: HTMLElement, compare: CompareSection[], sections: DetectSection[]) {
   target.replaceChildren();
-  if (diff.length) paintDiff(target, diff);
+  if (compare.length) paintCompare(target, compare);
   for (const section of sections) target.append(reportSection(section));
-  target.hidden = diff.length === 0 && sections.length === 0;
+  target.hidden = compare.length === 0 && sections.length === 0;
 }
 
 function renderReport(target: HTMLElement, sections: DetectSection[]) {
@@ -891,14 +916,6 @@ function reportSection(section: DetectSection): HTMLElement {
 
 function fileFromBytes(bytes: ArrayBuffer, fileName: string, mime: string): File {
   return new File([bytes], fileName, { type: mime });
-}
-
-function removalLines(removed: string[], inputBytes: number, outputBytes: number, rewritten: boolean): string[] {
-  const lines = removed.length ? [...removed] : ["Nothing was removed."];
-  lines.push(`Input ${inputBytes} bytes, output ${outputBytes} bytes`);
-  if (rewritten) lines.push("The audio was rewritten, so container tags were discarded with the rewrite.");
-  else if (inputBytes === outputBytes && removed.length === 0) lines.push("The output file is the same size as the input.");
-  return lines;
 }
 
 function bindDetect() {
@@ -1039,12 +1056,18 @@ function bindStrip() {
   const stripIdle = byId("strip-idle");
   const stripSummary = byId("strip-summary");
   const stripRemoved = byId("strip-removed");
-  const stripPlayer = byId("strip-player") as HTMLAudioElement;
+  const stripPlayers = byId("strip-players");
+  const stripStemsNode = byId("strip-stems");
+  const stripBeforePlayer = mountWavePlayer(byId("strip-before-player"));
+  const stripAfterPlayer = mountWavePlayer(byId("strip-after-player"));
+  const stripStemUrls: string[] = [];
+  const stripStemPlayers: ReturnType<typeof mountWavePlayer>[] = [];
+  linkComparePlayers(stripBeforePlayer, stripAfterPlayer);
+  let stripBeforeUrl: string | null = null;
   const stripDownload = byId("strip-download") as HTMLAnchorElement;
   const stripResultTitle = byId("strip-result-title");
   const stripCompare = byId("strip-compare") as HTMLInputElement;
   const stripReport = byId("strip-report");
-  const stripMode = byId("strip-mode");
   const nasunoPanel = byId("nasuno-panel");
   const nasunoPresets = byId("nasuno-presets");
   const nasunoBypass = byId("nasuno-bypass") as HTMLInputElement;
@@ -1053,9 +1076,26 @@ function bindStrip() {
   const stripAdvanced = byId("strip-advanced") as HTMLDetailsElement;
   stripAdvanced.open = false;
   const stripReuse = byId("strip-reuse") as HTMLButtonElement;
-  let stripKind: StripMode = "signals";
   let stripOutput: File | null = null;
-  let nasunoSettings = defaultNasunoSettings();
+  let stripZip: File | null = null;
+  let stripZipUrl: string | null = null;
+  let nasunoSettings = BATCH_SETTINGS;
+  const stripCompareLabel = stripCompare.closest("label");
+
+  const hideStripPlayers = () => {
+    stripBeforePlayer.pause();
+    stripAfterPlayer.pause();
+    stripPlayers.hidden = true;
+  };
+
+  const clearStripStems = () => {
+    for (const player of stripStemPlayers) player.destroy();
+    stripStemPlayers.length = 0;
+    for (const url of stripStemUrls) URL.revokeObjectURL(url);
+    stripStemUrls.length = 0;
+    stripStemsNode.replaceChildren();
+    stripStemsNode.hidden = true;
+  };
 
   const paintNasuno = () => {
     for (const button of nasunoPresets.querySelectorAll("button")) {
@@ -1141,29 +1181,19 @@ function bindStrip() {
   paintNasuno();
 
   const setStripBusy = (busy: boolean) => {
-    stripButton.disabled = busy || !stripFile;
+    stripButton.disabled = busy || (!stripFile && !stripZip);
+    stripAction.disabled = busy;
     stripCompare.disabled = busy;
     nasunoBypass.disabled = busy;
-    for (const button of stripMode.querySelectorAll("button")) button.disabled = busy;
     for (const button of nasunoPresets.querySelectorAll("button")) button.disabled = busy;
     for (const input of nasunoPanel.querySelectorAll("input")) input.disabled = busy;
   };
 
-  const paintStripMode = () => {
-    for (const button of stripMode.querySelectorAll("button")) {
-      button.setAttribute("aria-pressed", button.dataset.mode === stripKind ? "true" : "false");
-    }
-    stripAdvanced.hidden = stripKind !== "signals";
-    nasunoPresets.hidden = stripKind !== "signals";
+  const paintZipMode = (zip: boolean) => {
+    nasunoPresets.hidden = zip;
+    stripAdvanced.hidden = zip;
+    if (stripCompareLabel) stripCompareLabel.hidden = zip;
   };
-  stripMode.addEventListener("click", (event) => {
-    const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
-    const mode = button?.dataset.mode;
-    if (mode !== "tags" && mode !== "signals") return;
-    stripKind = mode;
-    paintStripMode();
-  });
-  paintStripMode();
 
   const showTab = (name: "anonymize" | "detect" | "strip" | "split" | "pitch" | "download") => {
     panelAnonymize.hidden = name !== "anonymize";
@@ -1185,31 +1215,28 @@ function bindStrip() {
   tabSplit.addEventListener("click", () => showTab("split"));
   tabPitch.addEventListener("click", () => showTab("pitch"));
   tabDownload.addEventListener("click", () => showTab("download"));
+  showTab("detect");
 
-  const choose = (next: File) => {
-    const problem = fileProblem(next);
-    if (problem) {
-      stripMeta.textContent = problem;
-      stripMeta.className = "file-meta error";
-      return;
-    }
-    setSourceFile(next);
+  const resetStripResult = () => {
+    stripResult.hidden = true;
+    hideStripPlayers();
+    clearStripStems();
+    stripIdle.hidden = false;
+    stripStatus.textContent = "";
+    stripReport.hidden = true;
+    stripReport.replaceChildren();
+    stripReuse.hidden = false;
   };
 
-  watchSource((next) => {
+  const paintAudio = (next: File | null) => {
     stripFile = next;
+    paintZipMode(false);
     setStripBusy(false);
-    if (next !== stripOutput) {
-      stripResult.hidden = true;
-      stripIdle.hidden = false;
-      stripStatus.textContent = "";
-      stripReport.hidden = true;
-      stripReport.replaceChildren();
-    }
+    if (next !== stripOutput) resetStripResult();
     if (!next) {
       stripDrop.classList.remove("ready");
       stripTitle.textContent = "Drop a file here";
-      stripHint.textContent = "or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB";
+      stripHint.textContent = "or click to browse · audio, or a ZIP of MP3/WAV stems";
       stripMeta.textContent = "";
       stripMeta.className = "file-meta";
       stripTags.hidden = true;
@@ -1226,8 +1253,86 @@ function bindStrip() {
     paintDropActions(stripDownloadSource, stripAction, true);
     const tagJob = ++stripTagJob;
     void showFileTags(stripTags, next, () => tagJob === stripTagJob);
+  };
+
+  const clearZip = () => {
+    stripZip = null;
+    if (stripZipUrl) URL.revokeObjectURL(stripZipUrl);
+    stripZipUrl = null;
+    stripInput.value = "";
+    paintAudio(sourceFile);
+  };
+
+  const chooseZip = (next: File) => {
+    if (next.size > 1024 * 1024 * 1024) {
+      stripMeta.textContent = "ZIP too large. Files above 1 GB are refused.";
+      stripMeta.className = "file-meta error";
+      return;
+    }
+    stripFile = null;
+    stripZip = next;
+    if (stripZipUrl) URL.revokeObjectURL(stripZipUrl);
+    stripZipUrl = URL.createObjectURL(next);
+    stripTagJob += 1;
+    stripTags.hidden = true;
+    stripTags.replaceChildren();
+    paintZipMode(true);
+    resetStripResult();
+    stripDrop.classList.add("ready");
+    stripTitle.textContent = next.name;
+    stripHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
+    stripMeta.textContent = "Stems are stripped one at a time.";
+    stripMeta.className = next.size > WARN_FILE_BYTES ? "file-meta warn" : "file-meta";
+    if (next.size > WARN_FILE_BYTES) {
+      stripMeta.textContent = "Stems are stripped one at a time. Above 80 MB, processing may be slow or run out of memory.";
+    }
+    paintDropActions(stripDownloadSource, stripAction, true);
+    setStripBusy(false);
+  };
+
+  const choose = (next: File) => {
+    if (isZipFile(next)) {
+      chooseZip(next);
+      return;
+    }
+    const problem = fileProblem(next);
+    if (problem) {
+      stripMeta.textContent = problem;
+      stripMeta.className = "file-meta error";
+      return;
+    }
+    if (stripZip) {
+      stripZip = null;
+      if (stripZipUrl) URL.revokeObjectURL(stripZipUrl);
+      stripZipUrl = null;
+    }
+    setSourceFile(next);
+  };
+
+  watchSource((next) => {
+    if (stripZip) return;
+    paintAudio(next);
   });
-  bindDropActions(stripDownloadSource, stripAction, () => stripInput.click());
+
+  stripDownloadSource.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (stripZip && stripZipUrl) {
+      const link = document.createElement("a");
+      link.href = stripZipUrl;
+      link.download = stripZip.name;
+      link.click();
+      return;
+    }
+    downloadSourceFile();
+  });
+  stripAction.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (stripZip) clearZip();
+    else if (sourceFile) setSourceFile(null);
+    else stripInput.click();
+  });
 
   stripDrop.addEventListener("click", (event) => {
     if (event.target instanceof HTMLElement && event.target.closest(".drop-action")) return;
@@ -1265,21 +1370,59 @@ function bindStrip() {
       item.textContent = line;
       stripRemoved.append(item);
     }
+    stripRemoved.hidden = lines.length === 0;
     stripResult.hidden = false;
     stripIdle.hidden = true;
   };
 
-  const showStripAudio = (bytes: ArrayBuffer, mime: string, fileName: string) => {
+  const showStripStems = (tracks: { name: string; bytes: ArrayBuffer }[], items: { source: string; output: string; before: string; after: string; error?: string }[]) => {
+    clearStripStems();
+    const byName = new Map(items.map((item) => [item.output, item]));
+    for (const track of tracks) {
+      const url = URL.createObjectURL(new Blob([track.bytes], { type: "audio/wav" }));
+      stripStemUrls.push(url);
+      const card = document.createElement("article");
+      card.className = "stem";
+      const title = document.createElement("h3");
+      title.textContent = track.name;
+      const host = document.createElement("div");
+      const player = mountWavePlayer(host);
+      stripStemPlayers.push(player);
+      void player.load(url);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = track.name;
+      link.textContent = `Download ${track.name}`;
+      card.append(title, host, link);
+      const item = byName.get(track.name);
+      if (item && !item.error) {
+        const detail = document.createElement("p");
+        detail.className = "hint";
+        detail.textContent = `Before: ${item.before} After: ${item.after}`;
+        card.append(detail);
+      }
+      stripStemsNode.append(card);
+    }
+    stripStemsNode.hidden = tracks.length === 0;
+  };
+
+  const showStripAudio = (original: File, bytes: ArrayBuffer, mime: string, fileName: string) => {
+    clearStripStems();
+    if (stripBeforeUrl) URL.revokeObjectURL(stripBeforeUrl);
     if (stripUrl) URL.revokeObjectURL(stripUrl);
+    stripBeforeUrl = URL.createObjectURL(original);
     stripUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    stripPlayer.src = stripUrl;
     stripDownload.href = stripUrl;
     stripDownload.download = fileName;
     stripDownload.hidden = false;
     stripDownload.textContent = `Download now · ${fileName}`;
-    stripPlayer.hidden = false;
+    stripReuse.hidden = false;
     stripOutput = fileFromBytes(bytes, fileName, mime);
-    void stripPlayer.play().catch(() => {});
+    stripPlayers.hidden = false;
+    void Promise.all([
+      stripBeforePlayer.load(stripBeforeUrl),
+      stripAfterPlayer.load(stripUrl),
+    ]).catch(() => {});
   };
 
   stripReuse.addEventListener("click", () => {
@@ -1290,12 +1433,75 @@ function bindStrip() {
   });
 
   stripButton.addEventListener("click", () => {
+    if (stripZip) {
+      const current = stripZip;
+      setStripBusy(true);
+      stripResult.hidden = true;
+      hideStripPlayers();
+      clearStripStems();
+      stripReport.hidden = true;
+      stripIdle.hidden = true;
+      stripStatus.className = "status";
+      void (async () => {
+        try {
+          const result = await processBatch(await current.arrayBuffer(), (message) => {
+            stripStatus.textContent = message;
+          });
+          if (stripUrl) URL.revokeObjectURL(stripUrl);
+          const zipName = current.name.replace(/\.zip$/i, "") + "_stripped.zip";
+          stripUrl = URL.createObjectURL(new Blob([result.zip], { type: "application/zip" }));
+          stripDownload.href = stripUrl;
+          stripDownload.download = zipName;
+          stripDownload.hidden = false;
+          stripDownload.textContent = `Download ZIP · ${zipName}`;
+          stripOutput = null;
+          stripReuse.hidden = true;
+          const failed = result.items.filter((item) => item.error).length;
+          const done = result.items.length - failed;
+          const summary = failed
+            ? `${done} stripped, ${failed} failed. The detection report is inside the ZIP.`
+            : `${done} stem${done === 1 ? "" : "s"} stripped. The detection report is inside the ZIP.`;
+          showStripStems(result.tracks, result.items);
+          const failedItems = result.items.filter((item) => item.error);
+          if (failedItems.length) {
+            stripReport.replaceChildren();
+            for (const item of failedItems) {
+              const block = document.createElement("section");
+              const heading = document.createElement("h3");
+              heading.textContent = item.source;
+              const list = document.createElement("ul");
+              const row = document.createElement("li");
+              row.textContent = `Failed: ${item.error}`;
+              list.append(row);
+              block.append(heading, list);
+              stripReport.append(block);
+            }
+            stripReport.hidden = false;
+          }
+          showStripNotes("Stems stripped", summary, []);
+          stripRemoved.hidden = true;
+          stripStatus.textContent = failed ? "Finished with errors." : "Stems stripped.";
+        } catch (error) {
+          stripResult.hidden = true;
+          hideStripPlayers();
+          clearStripStems();
+          stripReport.hidden = true;
+          stripIdle.hidden = false;
+          stripStatus.className = "status error";
+          stripStatus.textContent = error instanceof Error ? error.message : "Could not strip this ZIP.";
+        } finally {
+          setStripBusy(false);
+        }
+      })();
+      return;
+    }
     if (!stripFile) return;
     const current = stripFile;
     const compare = stripCompare.checked;
-    const mode = stripKind;
     setStripBusy(true);
     stripResult.hidden = true;
+    hideStripPlayers();
+    clearStripStems();
     stripReport.hidden = true;
     stripIdle.hidden = true;
     stripStatus.className = "status";
@@ -1307,34 +1513,31 @@ function bindStrip() {
           const beforeBytes = await current.arrayBuffer();
           before = await inspectAudio(beforeBytes, current.name);
         }
-        stripStatus.textContent = mode === "signals" ? "Stripping watermarks and tags…" : "Removing tags…";
+        stripStatus.textContent = "Stripping watermarks and tags…";
         const sections: DetectSection[] = [];
 
         const buffer = await current.arrayBuffer();
-        const cleaned = await stripAudio(buffer, current.name, mode, nasunoSettings);
-        const output = fileFromBytes(cleaned.bytes, cleaned.fileName, cleaned.mime);
-        const removed = mode === "signals"
-          ? signalStripLines(cleaned.removed, buffer.byteLength, cleaned.bytes.byteLength)
-          : removalLines(cleaned.removed, buffer.byteLength, cleaned.bytes.byteLength, cleaned.rewritten);
-        const summary = mode === "signals"
-          ? "Watermarks and tags stripped."
-          : stripSummaryText(cleaned.removed.length, cleaned.rewritten);
-        showStripAudio(cleaned.bytes, cleaned.mime, cleaned.fileName);
-
-        sections.push({ title: mode === "signals" ? "Stripped" : "Removed", lines: removed });
+        const cleaned = await stripAudio(buffer, current.name, nasunoSettings);
+        const finished = await finishStemAudio(cleaned.bytes, cleaned.fileName, stemStripDefault(current.name).noise);
+        const output = fileFromBytes(finished, cleaned.fileName, cleaned.mime);
+        const removed = signalStripLines(cleaned.removed, buffer.byteLength, finished.byteLength);
+        const summary = "Watermarks and tags stripped.";
+        sections.push({ title: "Stripped", lines: removed });
         if (cleaned.stages.length) sections.push({ title: "Signal chain", lines: cleaned.stages });
-        let diff: DiffLine[] = [];
+        let comparison: CompareSection[] = [];
         if (compare) {
           stripStatus.textContent = "Detecting after strip…";
           const afterBytes = await output.arrayBuffer();
           const after = await inspectAudio(afterBytes, output.name);
-          if (before) diff = inspectDiff(before, after);
+          if (before) comparison = inspectCompare(before, after);
         }
-        renderStripReport(stripReport, diff, sections);
-        showStripNotes(mode === "signals" ? "Watermarks and tags stripped" : "Metadata removed", summary, removed);
-        stripStatus.textContent = mode === "signals" ? "Watermarks and tags stripped." : "Metadata removed.";
+        renderStripReport(stripReport, comparison, sections);
+        showStripNotes("Watermarks and tags stripped", summary, removed);
+        showStripAudio(current, finished, cleaned.mime, cleaned.fileName);
+        stripStatus.textContent = "Watermarks and tags stripped.";
       } catch (error) {
         stripResult.hidden = true;
+        hideStripPlayers();
         stripReport.hidden = true;
         stripStatus.className = "status error";
         stripStatus.textContent = error instanceof Error ? error.message : "Could not strip this file.";
@@ -1370,6 +1573,7 @@ function bindSplit() {
   let splitAbortController: AbortController | null = null;
   let splitJob = 0;
   const stemUrls: string[] = [];
+  const stemPlayers: ReturnType<typeof mountWavePlayer>[] = [];
 
   const blockReason = !capability.allowed
     ? capability.reason?.includes("desktop")
@@ -1399,6 +1603,8 @@ function bindSplit() {
   };
 
   const clearStems = () => {
+    for (const stemPlayer of stemPlayers) stemPlayer.destroy();
+    stemPlayers.length = 0;
     for (const url of stemUrls) URL.revokeObjectURL(url);
     stemUrls.length = 0;
     splitStemsNode.replaceChildren();
@@ -1446,14 +1652,15 @@ function bindSplit() {
       card.className = "stem";
       const title = document.createElement("h3");
       title.textContent = stem.label;
-      const player = document.createElement("audio");
-      player.controls = true;
-      player.src = url;
+      const host = document.createElement("div");
+      const stemPlayer = mountWavePlayer(host);
+      stemPlayers.push(stemPlayer);
+      void stemPlayer.load(url);
       const link = document.createElement("a");
       link.href = url;
       link.download = stem.fileName;
       link.textContent = `Download ${stem.fileName}`;
-      card.append(title, player, link);
+      card.append(title, host, link);
       splitStemsNode.append(card);
     }
     const noteNode = document.createElement("p");
@@ -1616,7 +1823,7 @@ function bindPitch() {
   const pitchStatus = byId("pitch-status");
   const pitchResult = byId("pitch-result");
   const pitchSummary = byId("pitch-summary");
-  const pitchPlayer = byId("pitch-player") as HTMLAudioElement;
+  const pitchPlayer = mountWavePlayer(byId("pitch-player"));
   const pitchDownload = byId("pitch-download") as HTMLAnchorElement;
 
   const steps = [-4, -2, -1, 1, 2, 4];
@@ -1688,7 +1895,6 @@ function bindPitch() {
   const showPitch = (result: { name: string; wav: ArrayBuffer; duration: number; sampleRate: number }) => {
     if (pitchUrl) URL.revokeObjectURL(pitchUrl);
     pitchUrl = URL.createObjectURL(new Blob([result.wav], { type: "audio/wav" }));
-    pitchPlayer.src = pitchUrl;
     pitchDownload.href = pitchUrl;
     pitchDownload.download = result.name;
     pitchDownload.textContent = `Download now · ${result.name}`;
@@ -1696,12 +1902,13 @@ function bindPitch() {
     const direction = semitones === 0 ? "unchanged" : `${semitones > 0 ? "+" : ""}${semitones} semitones`;
     pitchSummary.textContent = `${direction}. ${result.duration.toFixed(2)} s at ${result.sampleRate} Hz.`;
     pitchResult.hidden = false;
+    pitchPlayer.host.hidden = false;
     pitchIdle.hidden = true;
     pitchStatus.className = "status";
     pitchStatus.textContent = "Pitch shifted.";
     pitchBar.style.width = "100%";
     setPitchBusy(false);
-    void pitchPlayer.play().catch(() => {});
+    void pitchPlayer.load(pitchUrl).catch(() => {});
   };
 
   const fail = (message: string) => {
@@ -1771,6 +1978,8 @@ function bindPitch() {
     const semitones = clampSemitones(Number(semitoneInput.value));
     semitoneInput.value = String(semitones);
     pitchResult.hidden = true;
+    pitchPlayer.host.hidden = true;
+    pitchPlayer.pause();
     pitchIdle.hidden = true;
     pitchStatus.className = "status";
     pitchStatus.textContent = "Decoding";
@@ -1933,7 +2142,7 @@ function bindDownload() {
   const status = byId("download-status");
   const result = byId("download-result");
   const summary = byId("download-summary");
-  const player = byId("download-player") as HTMLAudioElement;
+  const player = mountWavePlayer(byId("download-player"));
   const download = byId("download-file") as HTMLAnchorElement;
 
   let job = 0;
@@ -1951,6 +2160,8 @@ function bindDownload() {
     setBusy(false);
     idle.hidden = false;
     result.hidden = true;
+    player.host.hidden = true;
+    player.pause();
     status.textContent = message;
     status.className = "status error";
   };
@@ -1959,7 +2170,6 @@ function bindDownload() {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     const blob = new Blob([bytes], { type: mimeType });
     objectUrl = URL.createObjectURL(blob);
-    player.src = objectUrl;
     download.href = objectUrl;
     download.download = fileName;
     download.textContent = `Download now · ${fileName}`;
@@ -1967,11 +2177,12 @@ function bindDownload() {
       ? `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · from this browser’s cache`
       : `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · via ${instance}`;
     result.hidden = false;
+    player.host.hidden = false;
     idle.hidden = true;
     status.textContent = fromCache ? "Loaded from cache." : "Audio ready.";
     status.className = "status";
     setBusy(false);
-    void player.play().catch(() => {});
+    void player.load(objectUrl).catch(() => {});
   };
 
   const start = () => {
@@ -1985,6 +2196,8 @@ function bindDownload() {
     job += 1;
     const id = job;
     result.hidden = true;
+    player.host.hidden = true;
+    player.pause();
     idle.hidden = true;
     status.className = "status";
     status.textContent = "Looking up the video";
@@ -2034,6 +2247,11 @@ function bindDownload() {
   });
 }
 
+function isZipFile(next: File): boolean {
+  const extension = next.name.split(".").pop()?.toLowerCase() ?? "";
+  return extension === "zip" || next.type === "application/zip" || next.type === "application/x-zip-compressed";
+}
+
 function fileProblem(next: File): string | null {
   const extension = next.name.split(".").pop()?.toLowerCase() ?? "";
   if (!ACCEPTED_EXTENSIONS.includes(extension as (typeof ACCEPTED_EXTENSIONS)[number])) {
@@ -2047,12 +2265,6 @@ function signalStripLines(removed: string[], inputBytes: number, outputBytes: nu
   const lines = removed.length ? [...removed] : ["No metadata tags were found."];
   lines.push(`Input ${inputBytes} bytes, output ${outputBytes} bytes`);
   return lines;
-}
-
-function stripSummaryText(removed: number, rewritten: boolean): string {
-  if (removed === 0) return "No metadata tags were found. You can still download the file.";
-  if (rewritten) return "Tags could not be cut in place, so the audio was rewritten as a metadata-free WAV.";
-  return "These tags were removed. The audio frames were left in place.";
 }
 
 function onWorker(message: WorkerMessage) {
