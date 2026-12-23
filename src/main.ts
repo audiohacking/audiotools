@@ -111,45 +111,44 @@ app.innerHTML = `
   </header>
   <div id="panel-anonymize" role="tabpanel" aria-labelledby="tab-anonymize" hidden>
     <div class="workspace">
-      <div class="stage" id="controls">
-        <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose an audio file">
-          <div>
-            <strong id="drop-title">Drop a file here</strong>
-            <span class="muted" id="drop-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
+      <div class="stage">
+        <div id="controls">
+          <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose an audio file">
+            <div>
+              <strong id="drop-title">Drop a file here</strong>
+              <span class="muted" id="drop-hint">or click to browse · MP3, WAV, FLAC, M4A, and more · 250 MB</span>
+            </div>
+            <span class="drop-actions">
+              <button class="drop-action" id="drop-download" type="button" hidden>Download</button>
+              <button class="drop-action" id="drop-action" type="button">Browse</button>
+            </span>
           </div>
-          <span class="drop-actions">
-            <button class="drop-action" id="drop-download" type="button" hidden>Download</button>
-            <button class="drop-action" id="drop-action" type="button">Browse</button>
-          </span>
-        </div>
-        <input id="file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
-        ${youtubeSource("anonymize")}
-        <p class="file-meta" id="file-meta"></p>
-        <div class="presets" id="presets" role="radiogroup" aria-label="Preset"></div>
-        <p class="copy" id="preset-copy"></p>
-        <p class="note" id="capability" hidden></p>
-        <div class="panel" id="speed-panel" hidden>
-          <div class="levels" id="levels" role="group" aria-label="Speed-up level"></div>
-          <div class="bpm">
-            <label>Original BPM
-              <input id="bpm" type="number" min="1" max="400" step="0.01" placeholder="optional" />
-            </label>
-            <p class="hint" id="bpm-out"></p>
+          <input id="file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+          ${youtubeSource("anonymize")}
+          <p class="file-meta" id="file-meta"></p>
+          <div class="presets" id="presets" role="radiogroup" aria-label="Preset"></div>
+          <p class="copy" id="preset-copy"></p>
+          <p class="note" id="capability" hidden></p>
+          <div class="panel" id="speed-panel" hidden>
+            <div class="levels" id="levels" role="group" aria-label="Speed-up level"></div>
+            <div class="bpm">
+              <label>Original BPM
+                <input id="bpm" type="number" min="1" max="400" step="0.01" placeholder="optional" />
+              </label>
+              <p class="hint" id="bpm-out"></p>
+            </div>
           </div>
+          <div class="essentials" id="essentials"></div>
+          <div class="actions">
+            <button class="primary" id="run" type="button" disabled>Anonymize it!</button>
+            <button class="ghost" id="abort" type="button" hidden>Abort processing</button>
+          </div>
+          <details id="advanced" class="advanced">
+            <summary>Advanced settings</summary>
+            <div id="groups"></div>
+          </details>
         </div>
-        <div class="essentials" id="essentials"></div>
-        <div class="actions">
-          <button class="primary" id="run" type="button" disabled>Anonymize it!</button>
-          <button class="ghost" id="abort" type="button" hidden>Abort processing</button>
-        </div>
-        <details id="advanced" class="advanced">
-          <summary>Advanced settings</summary>
-          <div id="groups"></div>
-        </details>
-      </div>
-      <aside class="dock">
         <div id="player" class="wave-player" hidden></div>
-        <p class="dock-idle" id="dock-idle">The finished file shows up here.</p>
         <div class="track" id="track" hidden><div id="bar"></div></div>
         <p class="status" id="status" aria-live="polite"></p>
         <pre class="log" id="log" hidden></pre>
@@ -159,7 +158,7 @@ app.innerHTML = `
           <p><a id="download" download>Download now</a></p>
           <ul class="notes" id="notes"></ul>
         </section>
-      </aside>
+      </div>
     </div>
   </div>
   <div id="panel-detect" role="tabpanel" aria-labelledby="tab-detect">
@@ -182,12 +181,9 @@ app.innerHTML = `
         <div class="actions">
           <button class="primary" id="detect-run" type="button" disabled>Detect</button>
         </div>
+        <p class="status" id="detect-status" aria-live="polite"></p>
         <section class="report" id="detect-report" hidden></section>
       </div>
-      <aside class="dock">
-        <p class="dock-idle" id="detect-idle">Detection status shows up here.</p>
-        <p class="status" id="detect-status" aria-live="polite"></p>
-      </aside>
     </div>
   </div>
   <div id="panel-strip" role="tabpanel" aria-labelledby="tab-strip" hidden>
@@ -239,9 +235,6 @@ app.innerHTML = `
           </div>
         </div>
         <section class="report" id="strip-report" hidden></section>
-      </div>
-      <aside class="dock">
-        <p class="dock-idle" id="strip-idle">Removed items and the download show up here.</p>
         <p class="status" id="strip-status" aria-live="polite"></p>
         <section class="result" id="strip-result" hidden>
           <h2 id="strip-result-title">Stripped</h2>
@@ -252,7 +245,7 @@ app.innerHTML = `
             <button class="ghost" id="strip-reuse" type="button">Use this file</button>
           </p>
         </section>
-      </aside>
+      </div>
     </div>
   </div>
   <div id="panel-split" role="tabpanel" aria-labelledby="tab-split" hidden>
@@ -281,14 +274,11 @@ app.innerHTML = `
           <button class="primary" id="split-run" type="button" disabled>Split stems</button>
           <button class="ghost" id="split-abort" type="button" hidden>Abort processing</button>
         </div>
-        <section class="stems" id="split-stems" hidden></section>
-      </div>
-      <aside class="dock">
-        <p class="dock-idle" id="split-idle">Separated stems show up here.</p>
         <div class="track" id="split-track" hidden><div id="split-bar"></div></div>
         <p class="status" id="split-status" aria-live="polite"></p>
+        <section class="stems" id="split-stems" hidden></section>
         <p class="fine">First use downloads the Demucs model, about 302 MiB. Stems are 44.1 kHz WAV files.</p>
-      </aside>
+      </div>
     </div>
   </div>
   <div id="panel-pitch" role="tabpanel" aria-labelledby="tab-pitch" hidden>
@@ -316,10 +306,7 @@ app.innerHTML = `
           <button class="primary" id="pitch-run" type="button" disabled>Shift pitch</button>
           <button class="ghost" id="pitch-abort" type="button" hidden>Abort processing</button>
         </div>
-      </div>
-      <aside class="dock">
         <div id="pitch-player" class="wave-player" hidden></div>
-        <p class="dock-idle" id="pitch-idle">The pitched file shows up here.</p>
         <div class="track" id="pitch-track" hidden><div id="pitch-bar"></div></div>
         <p class="status" id="pitch-status" aria-live="polite"></p>
         <section class="result" id="pitch-result" hidden>
@@ -327,7 +314,7 @@ app.innerHTML = `
           <p id="pitch-summary"></p>
           <p><a id="pitch-download" download>Download now</a></p>
         </section>
-      </aside>
+      </div>
     </div>
   </div>
   <div id="panel-download" role="tabpanel" aria-labelledby="tab-download" hidden>
@@ -340,10 +327,7 @@ app.innerHTML = `
           <button class="primary" id="download-run" type="button">Fetch audio</button>
           <button class="ghost" id="download-abort" type="button" hidden>Abort processing</button>
         </div>
-      </div>
-      <aside class="dock">
         <div id="download-player" class="wave-player" hidden></div>
-        <p class="dock-idle" id="download-idle">The fetched audio shows up here.</p>
         <div class="track" id="download-track" hidden><div id="download-bar"></div></div>
         <p class="status" id="download-status" aria-live="polite"></p>
         <section class="result" id="download-result" hidden>
@@ -352,7 +336,7 @@ app.innerHTML = `
           <p><a id="download-file" download>Download now</a></p>
         </section>
         <p class="fine">If this fails, try again later.</p>
-      </aside>
+      </div>
     </div>
   </div>
 `;
@@ -377,7 +361,6 @@ const sourceViews: Array<(next: File | null) => void> = [];
 const essentials = byId("essentials");
 const capabilityNote = byId("capability");
 const track = byId("track");
-const dockIdle = byId("dock-idle");
 const presetRow = byId("presets");
 const presetCopy = byId("preset-copy");
 const speedPanel = byId("speed-panel");
@@ -735,7 +718,6 @@ function setBusy(busy: boolean) {
   runButton.disabled = busy || !file;
   abortButton.hidden = !busy;
   track.hidden = !busy;
-  if (busy) dockIdle.hidden = true;
   for (const node of controls.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) {
     if (node.id === "run" || node.id === "abort") continue;
     const locked = !capability.allowed && (node.dataset.value === "hard" || node.dataset.key === "lyricBypass");
@@ -862,7 +844,6 @@ function showReady(message: { name: string; wav: ArrayBuffer; notes: string[]; l
     notes.append(item);
   }
   result.hidden = false;
-  dockIdle.hidden = true;
   player.host.hidden = false;
   void player.load(objectUrl).catch(() => {});
 }
@@ -930,7 +911,6 @@ function bindDetect() {
   let detectTagJob = 0;
   const detectButton = byId("detect-run") as HTMLButtonElement;
   const detectStatus = byId("detect-status");
-  const detectIdle = byId("detect-idle");
   const detectReport = byId("detect-report");
   let detectFile: File | null = null;
 
@@ -954,7 +934,6 @@ function bindDetect() {
     detectReport.hidden = true;
     detectReport.replaceChildren();
     detectStatus.textContent = "";
-    detectIdle.hidden = false;
     if (!next) {
       detectDrop.classList.remove("ready");
       detectTitle.textContent = "Drop a file here";
@@ -1009,7 +988,6 @@ function bindDetect() {
     if (!detectFile) return;
     const current = detectFile;
     setDetectBusy(true);
-    detectIdle.hidden = true;
     detectReport.hidden = true;
     detectStatus.className = "status";
     detectStatus.textContent = "Checking the audio…";
@@ -1053,7 +1031,6 @@ function bindStrip() {
   const stripButton = byId("strip-run") as HTMLButtonElement;
   const stripStatus = byId("strip-status");
   const stripResult = byId("strip-result");
-  const stripIdle = byId("strip-idle");
   const stripSummary = byId("strip-summary");
   const stripRemoved = byId("strip-removed");
   const stripPlayers = byId("strip-players");
@@ -1221,7 +1198,6 @@ function bindStrip() {
     stripResult.hidden = true;
     hideStripPlayers();
     clearStripStems();
-    stripIdle.hidden = false;
     stripStatus.textContent = "";
     stripReport.hidden = true;
     stripReport.replaceChildren();
@@ -1372,7 +1348,6 @@ function bindStrip() {
     }
     stripRemoved.hidden = lines.length === 0;
     stripResult.hidden = false;
-    stripIdle.hidden = true;
   };
 
   const showStripStems = (tracks: { name: string; bytes: ArrayBuffer }[], items: { source: string; output: string; before: string; after: string; error?: string }[]) => {
@@ -1440,7 +1415,6 @@ function bindStrip() {
       hideStripPlayers();
       clearStripStems();
       stripReport.hidden = true;
-      stripIdle.hidden = true;
       stripStatus.className = "status";
       void (async () => {
         try {
@@ -1486,7 +1460,6 @@ function bindStrip() {
           hideStripPlayers();
           clearStripStems();
           stripReport.hidden = true;
-          stripIdle.hidden = false;
           stripStatus.className = "status error";
           stripStatus.textContent = error instanceof Error ? error.message : "Could not strip this ZIP.";
         } finally {
@@ -1503,7 +1476,6 @@ function bindStrip() {
     hideStripPlayers();
     clearStripStems();
     stripReport.hidden = true;
-    stripIdle.hidden = true;
     stripStatus.className = "status";
     void (async () => {
       try {
@@ -1562,7 +1534,6 @@ function bindSplit() {
   const splitButton = byId("split-run") as HTMLButtonElement;
   const splitAbort = byId("split-abort") as HTMLButtonElement;
   const splitStemsNode = byId("split-stems");
-  const splitIdle = byId("split-idle");
   const splitTrack = byId("split-track");
   const splitBar = byId("split-bar");
   const splitStatus = byId("split-status");
@@ -1668,7 +1639,6 @@ function bindSplit() {
     noteNode.textContent = note;
     splitStemsNode.append(noteNode);
     splitStemsNode.hidden = false;
-    splitIdle.hidden = true;
     splitStatus.className = "status";
     splitStatus.textContent = "Stems ready.";
     splitBar.style.width = "100%";
@@ -1742,7 +1712,6 @@ function bindSplit() {
     const current = splitFile;
     const currentLayout = layout;
     clearStems();
-    splitIdle.hidden = true;
     splitStatus.className = "status";
     splitStatus.textContent = "Decoding";
     splitBar.style.width = "0%";
@@ -1817,7 +1786,6 @@ function bindPitch() {
   const semitoneInput = byId("pitch-semitones") as HTMLInputElement;
   const pitchButton = byId("pitch-run") as HTMLButtonElement;
   const pitchAbort = byId("pitch-abort") as HTMLButtonElement;
-  const pitchIdle = byId("pitch-idle");
   const pitchTrack = byId("pitch-track");
   const pitchBar = byId("pitch-bar");
   const pitchStatus = byId("pitch-status");
@@ -1903,7 +1871,6 @@ function bindPitch() {
     pitchSummary.textContent = `${direction}. ${result.duration.toFixed(2)} s at ${result.sampleRate} Hz.`;
     pitchResult.hidden = false;
     pitchPlayer.host.hidden = false;
-    pitchIdle.hidden = true;
     pitchStatus.className = "status";
     pitchStatus.textContent = "Pitch shifted.";
     pitchBar.style.width = "100%";
@@ -1980,7 +1947,6 @@ function bindPitch() {
     pitchResult.hidden = true;
     pitchPlayer.host.hidden = true;
     pitchPlayer.pause();
-    pitchIdle.hidden = true;
     pitchStatus.className = "status";
     pitchStatus.textContent = "Decoding";
     pitchBar.style.width = "0%";
@@ -2136,7 +2102,6 @@ function bindDownload() {
   const urlInput = byId("download-url") as HTMLInputElement;
   const runButton = byId("download-run") as HTMLButtonElement;
   const abortButton = byId("download-abort") as HTMLButtonElement;
-  const idle = byId("download-idle");
   const track = byId("download-track");
   const bar = byId("download-bar");
   const status = byId("download-status");
@@ -2158,7 +2123,6 @@ function bindDownload() {
 
   const fail = (message: string) => {
     setBusy(false);
-    idle.hidden = false;
     result.hidden = true;
     player.host.hidden = true;
     player.pause();
@@ -2178,7 +2142,6 @@ function bindDownload() {
       : `${title} · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · via ${instance}`;
     result.hidden = false;
     player.host.hidden = false;
-    idle.hidden = true;
     status.textContent = fromCache ? "Loaded from cache." : "Audio ready.";
     status.className = "status";
     setBusy(false);
@@ -2198,7 +2161,6 @@ function bindDownload() {
     result.hidden = true;
     player.host.hidden = true;
     player.pause();
-    idle.hidden = true;
     status.className = "status";
     status.textContent = "Looking up the video";
     bar.style.width = "0%";
@@ -2221,7 +2183,6 @@ function bindDownload() {
         if (id !== job) return;
         if (error instanceof DOMException && error.name === "AbortError") {
           setBusy(false);
-          idle.hidden = false;
           status.textContent = "Fetch aborted.";
           status.className = "status";
           return;
@@ -2241,7 +2202,6 @@ function bindDownload() {
     abortController?.abort();
     job += 1;
     setBusy(false);
-    idle.hidden = false;
     status.textContent = "Fetch aborted.";
     status.className = "status";
   });
