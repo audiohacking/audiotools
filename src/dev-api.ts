@@ -2,10 +2,12 @@ import { demucsCapability } from "./capabilities";
 import { anonymize } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
 import { decodeAudio } from "./audio/decode";
-import { cleanAudio, detectAudio, type CleanMode } from "./audio/polez";
+import { inspectAudio } from "./audio/inspect";
 import { resampleOffline } from "./audio/render";
 import { splitStems, type StemLayout } from "./audio/split";
-import { stripMetadata } from "./audio/metadata";
+import { resolveNasunoSettings, type NasunoPresetId, type NasunoRawOverrides, type NasunoSettings } from "./audio/nasuno-controls";
+import type { NasunoParams } from "./audio/nasuno";
+import { stripAudio, type StripMode } from "./audio/strip";
 import { downloadYoutubeAudio } from "./audio/youtube";
 import { presetSettings, type PresetId, type Settings } from "./presets";
 
@@ -35,8 +37,6 @@ interface LoadedAudio {
 }
 
 const PRESETS = new Set<PresetId>(["subtle", "moderate", "aggressive", "instrumental", "speedup"]);
-const CLEAN_MODES = new Set<CleanMode>(["standard", "preserving", "aggressive"]);
-
 let loaded: LoadedAudio | null = null;
 let active: AbortController | null = null;
 const objectUrls: string[] = [];
@@ -210,16 +210,27 @@ export interface OnusApi {
     duration: number;
     stats: AudioStats;
   }>;
-  strip(options?: { input?: AudioInput; fileName?: string; mode?: "tags" | CleanMode; paranoid?: boolean }): Promise<{
+  strip(options?: {
+    input?: AudioInput;
+    fileName?: string;
+    mode?: StripMode;
+    preset?: NasunoPresetId;
+    bypass?: boolean;
+    params?: Partial<NasunoParams>;
+    raw?: NasunoRawOverrides;
+  }): Promise<{
     fileName: string;
     mime: string;
     bytes: ArrayBuffer;
     url: string;
     removed: string[];
     rewritten: boolean;
+    mode: StripMode;
+    stages: string[];
+    settings: NasunoSettings | null;
     stats: AudioStats;
   }>;
-  detect(options?: { input?: AudioInput; fileName?: string }): Promise<Awaited<ReturnType<typeof detectAudio>>>;
+  detect(options?: { input?: AudioInput; fileName?: string }): Promise<Awaited<ReturnType<typeof inspectAudio>>>;
   youtube(url: string): Promise<AudioStats & { title: string; fromCache: boolean; instance: string }>;
 }
 
@@ -233,7 +244,7 @@ export function installDevApi(): OnusApi {
         "onus.split()",
         "onus.anonymize({ preset: 'moderate' })",
         "onus.pitch(-2)",
-        "onus.strip({ mode: 'tags' })",
+        "onus.strip({ mode: 'signals', preset: 'deepClean' })",
         "onus.detect()",
         "onus.youtube('https://www.youtube.com/watch?v=jNQXAC9IVRw')",
         "onus.correlate(left, right)",
@@ -328,34 +339,29 @@ export function installDevApi(): OnusApi {
     },
     async strip(options = {}) {
       const audio = await sourceBytes(options.input, options.fileName);
-      const mode = options.mode ?? "tags";
-      if (mode === "tags") {
-        const result = await stripMetadata(audio.bytes.slice(0), audio.fileName);
-        return {
-          fileName: result.fileName,
-          mime: result.mime,
-          bytes: result.bytes,
-          url: rememberUrl(result.bytes, result.mime),
-          removed: result.removed,
-          rewritten: result.rewritten,
-          stats: await statsFor({ fileName: result.fileName, mimeType: result.mime, bytes: result.bytes }),
-        };
-      }
-      if (!CLEAN_MODES.has(mode)) throw new Error("Strip mode must be tags, standard, preserving, or aggressive.");
-      const result = await cleanAudio(audio.bytes.slice(0), audio.fileName, mode, Boolean(options.paranoid));
+      const settings = resolveNasunoSettings({
+        preset: options.preset,
+        bypass: options.bypass,
+        params: options.params,
+        raw: options.raw,
+      });
+      const result = await stripAudio(audio.bytes.slice(0), audio.fileName, options.mode ?? "signals", settings);
       return {
         fileName: result.fileName,
-        mime: "audio/wav",
+        mime: result.mime,
         bytes: result.bytes,
-        url: rememberUrl(result.bytes, "audio/wav"),
-        removed: [],
-        rewritten: true,
-        stats: await statsFor({ fileName: result.fileName, mimeType: "audio/wav", bytes: result.bytes }),
+        url: rememberUrl(result.bytes, result.mime),
+        removed: result.removed,
+        rewritten: result.rewritten,
+        mode: result.mode,
+        stages: result.stages,
+        settings: result.settings,
+        stats: await statsFor({ fileName: result.fileName, mimeType: result.mime, bytes: result.bytes }),
       };
     },
     async detect(options = {}) {
       const audio = await sourceBytes(options.input, options.fileName);
-      return detectAudio(audio.bytes.slice(0), audio.fileName);
+      return inspectAudio(audio.bytes.slice(0), audio.fileName);
     },
     async youtube(url) {
       const audio = await downloadYoutubeAudio({ input: url, signal: beginJob() });

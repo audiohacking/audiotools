@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripKnownContainer } from "../src/audio/metadata";
+import { listFileMarks, stripKnownContainer } from "../src/audio/metadata";
 
 describe("metadata stripping", () => {
   it("removes ID3v2 and ID3v1 without touching the MP3 frames", () => {
@@ -14,6 +14,21 @@ describe("metadata stripping", () => {
     expect(Array.from(stripped!.bytes)).toEqual(Array.from(frame));
     expect(stripped!.removed.some((line) => line.includes("Hello"))).toBe(true);
     expect(stripped!.removed.some((line) => line.includes("Artist"))).toBe(true);
+  });
+
+  it("names every removed ID3 frame, including user text and encoder", () => {
+    const frames = concat([
+      textFrame("TBPM", "121.0"),
+      userFrame("IBPM", "121.0"),
+      textFrame("TSSE", "Lavf60.16.100"),
+    ]);
+    const file = concat([id3v2(frames), Uint8Array.from([0xff, 0xfb, 0x90, 0x64])]);
+    const stripped = stripKnownContainer(file, "mp3");
+    expect(stripped!.removed).toEqual([
+      "ID3 BPM: 121.0",
+      "ID3 TXXX IBPM: 121.0",
+      "ID3 encoder: Lavf60.16.100",
+    ]);
     expect(stripped!.extension).toBe("mp3");
   });
 
@@ -51,6 +66,17 @@ describe("metadata stripping", () => {
     expect(stripped.removed.some((line) => line.includes("TITLE=Secret"))).toBe(true);
   });
 
+  it("shows readable ID3 and APE values instead of a bare tag notice", () => {
+    const frames = concat([textFrame("TIT2", "Night Drive"), textFrame("TPE1", "Ada")]);
+    const id3 = concat([id3v2(frames), Uint8Array.from([0xff, 0xfb, 0x90, 0x64])]);
+    expect(listFileMarks(id3.slice().buffer, "song.mp3").tags).toEqual(["ID3 title: Night Drive", "ID3 artist: Ada"]);
+
+    const item = apeItem("Title", "Glass");
+    const footer = apeFooter(item.length, 1);
+    const apeFile = concat([Uint8Array.from([0xff, 0xfb, 0x90, 0x64]), item, footer]);
+    expect(listFileMarks(apeFile.slice().buffer, "song.mp3").tags).toEqual(["APE Title: Glass"]);
+  });
+
   it("removes an M4A user-data atom and rewrites chunk offsets", () => {
     const ftyp = atom("ftyp", ascii("M4A \0\0\0\0M4A "));
     const udta = atom("udta", atom("©nam", dataText("Night")));
@@ -85,6 +111,15 @@ function textFrame(id: string, value: string): Uint8Array {
   const body = concat([Uint8Array.of(0), ascii(value)]);
   const frame = new Uint8Array(10 + body.length);
   frame.set(ascii(id), 0);
+  new DataView(frame.buffer).setUint32(4, body.length);
+  frame.set(body, 10);
+  return frame;
+}
+
+function userFrame(key: string, value: string): Uint8Array {
+  const body = concat([Uint8Array.of(0), ascii(key), Uint8Array.of(0), ascii(value)]);
+  const frame = new Uint8Array(10 + body.length);
+  frame.set(ascii("TXXX"), 0);
   new DataView(frame.buffer).setUint32(4, body.length);
   frame.set(body, 10);
   return frame;
@@ -159,6 +194,28 @@ function chunkOffsetAtom(offset: number): Uint8Array {
   view.setUint32(4, 1);
   view.setUint32(8, offset);
   return atom("stco", body);
+}
+
+function apeItem(key: string, value: string): Uint8Array {
+  const keyBytes = ascii(key);
+  const valueBytes = ascii(value);
+  const out = new Uint8Array(8 + keyBytes.length + 1 + valueBytes.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, valueBytes.length, true);
+  view.setUint32(4, 0, true);
+  out.set(keyBytes, 8);
+  out.set(valueBytes, 9 + keyBytes.length);
+  return out;
+}
+
+function apeFooter(size: number, count: number): Uint8Array {
+  const out = new Uint8Array(32);
+  out.set(ascii("APETAGEX"), 0);
+  const view = new DataView(out.buffer);
+  view.setUint32(8, 2000, true);
+  view.setUint32(12, size + 32, true);
+  view.setUint32(16, count, true);
+  return out;
 }
 
 function m4aChunkOffset(bytes: Uint8Array): number {

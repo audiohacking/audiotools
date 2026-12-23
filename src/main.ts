@@ -13,17 +13,20 @@ import {
   type PresetId,
   type Settings,
 } from "./presets";
-import { stripMetadata } from "./audio/metadata";
+import { inspectAudio, inspectDiff, inspectSections, inspectStatus } from "./audio/inspect";
+import { listFileMarks } from "./audio/metadata";
+import { stripAudio, type StripMode } from "./audio/strip";
 import {
-  cleanPcm,
-  cleanNotes,
-  decodeForPolez,
-  detectNotes,
-  detectPcm,
-  type CleanMode,
-  type PolezCleanResult,
-  type PolezDetectReport,
-} from "./audio/polez";
+  NASUNO_KNOBS,
+  NASUNO_PRESETS,
+  NASUNO_RAW_CONTROLS,
+  defaultNasunoSettings,
+  nasunoSettingsFromPreset,
+  type NasunoPresetId,
+  type NasunoRawKey,
+  type NasunoSettings,
+} from "./audio/nasuno-controls";
+import { paintDiff, type DetectSection, type DiffLine } from "./audio/report";
 import { anonymize, type ProgressUpdate } from "./audio/pipeline";
 import { changePitch, clampSemitones } from "./audio/pitch";
 import { splitStems, type SplitStem, type StemLayout } from "./audio/split";
@@ -88,9 +91,6 @@ let lastPhase = "";
 let objectUrl: string | null = null;
 let stripFile: File | null = null;
 let stripUrl: string | null = null;
-let stripWorker: Worker | null = null;
-let stripJob = 0;
-let stripMode: "tags" | CleanMode = "tags";
 const logLines: string[] = [];
 
 app.innerHTML = `
@@ -101,7 +101,8 @@ app.innerHTML = `
     </div>
     <div class="tabs" role="tablist" aria-label="Tools">
       <button type="button" role="tab" id="tab-anonymize" aria-controls="panel-anonymize" aria-selected="true">Anonymize</button>
-      <button type="button" role="tab" id="tab-strip" aria-controls="panel-strip" aria-selected="false">Strip metadata</button>
+      <button type="button" role="tab" id="tab-detect" aria-controls="panel-detect" aria-selected="false">Detect</button>
+      <button type="button" role="tab" id="tab-strip" aria-controls="panel-strip" aria-selected="false">Strip</button>
       <button type="button" role="tab" id="tab-split" aria-controls="panel-split" aria-selected="false">Split stems</button>
       <button type="button" role="tab" id="tab-pitch" aria-controls="panel-pitch" aria-selected="false">Pitch</button>
       <button type="button" role="tab" id="tab-download" aria-controls="panel-download" aria-selected="false">YT audio</button>
@@ -161,13 +162,43 @@ app.innerHTML = `
       </aside>
     </div>
   </div>
+  <div id="panel-detect" role="tabpanel" aria-labelledby="tab-detect" hidden>
+    <div class="workspace">
+      <div class="stage">
+        <div class="drop" id="detect-drop" tabindex="0" role="button" aria-label="Choose an audio file to inspect">
+          <div>
+            <strong id="detect-title">Drop a file here</strong>
+            <span class="muted" id="detect-hint">Checks the vocoder fakeprint, the Genuinote score, and file tags. Audio stays here.</span>
+          </div>
+          <span class="drop-actions">
+            <button class="drop-action" id="detect-source-download" type="button" hidden>Download</button>
+            <button class="drop-action" id="detect-action" type="button">Browse</button>
+          </span>
+        </div>
+        <input id="detect-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
+        ${youtubeSource("detect")}
+        <p class="file-meta" id="detect-meta"></p>
+        <section class="report file-tags" id="detect-tags" hidden></section>
+        <p class="hint">The fakeprint looks for vocoder peaks from about 1 to 8 kHz. Genuinote scores four 10-second clips and needs at least 10 seconds. A flag is a clue, not proof.</p>
+        <div class="actions">
+          <button class="primary" id="detect-run" type="button" disabled>Detect</button>
+        </div>
+        <section class="report" id="detect-report" hidden></section>
+      </div>
+      <aside class="dock">
+        <p class="dock-idle" id="detect-idle">Detection status shows up here.</p>
+        <p class="status" id="detect-status" aria-live="polite"></p>
+        <p class="fine">Detection stays on this computer. Nothing is uploaded.</p>
+      </aside>
+    </div>
+  </div>
   <div id="panel-strip" role="tabpanel" aria-labelledby="tab-strip" hidden>
     <div class="workspace">
       <div class="stage">
         <div class="drop" id="strip-drop" tabindex="0" role="button" aria-label="Choose an audio file to strip">
           <div>
             <strong id="strip-title">Drop a file here</strong>
-            <span class="muted" id="strip-hint">Detect marks, strip tags, or clean watermarks. Audio stays here.</span>
+            <span class="muted" id="strip-hint">Strip watermarks and tags, then compare detection.</span>
           </div>
           <span class="drop-actions">
             <button class="drop-action" id="strip-source-download" type="button" hidden>Download</button>
@@ -177,33 +208,48 @@ app.innerHTML = `
         <input id="strip-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.webm,audio/*" hidden />
         ${youtubeSource("strip")}
         <p class="file-meta" id="strip-meta"></p>
-        <div class="choices" role="group" aria-label="Clean mode">
-          <button type="button" data-clean="tags" aria-pressed="true">Tags only</button>
-          <button type="button" data-clean="standard" aria-pressed="false">Standard</button>
-          <button type="button" data-clean="preserving" aria-pressed="false">Preserving</button>
-          <button type="button" data-clean="aggressive" aria-pressed="false">Aggressive</button>
+        <section class="report file-tags" id="strip-tags" hidden></section>
+        <div class="choices" id="strip-mode" role="group" aria-label="Strip mode">
+          <button type="button" data-mode="signals" aria-pressed="true">Watermarks and Tags</button>
+          <button type="button" data-mode="tags" aria-pressed="false">Tags only</button>
         </div>
-        <p class="hint" id="strip-mode-hint">Tags only keeps MP3, WAV, FLAC, and M4A audio frames.</p>
-        <label class="check" id="strip-paranoid-row" hidden>
-          <input id="strip-paranoid" type="checkbox" />
-          <span>Paranoid extra passes</span>
+        <p class="hint" id="strip-mode-hint">Rewrites a metadata-free WAV through the public NaSuno studio chain.</p>
+        <details id="strip-advanced" class="advanced">
+          <summary>Advanced settings</summary>
+          <div id="nasuno-panel">
+            <div class="choices" id="nasuno-presets" role="group" aria-label="NaSuno preset"></div>
+            <label class="check">
+              <input id="nasuno-bypass" type="checkbox" />
+              <span>Bypass the signal chain</span>
+            </label>
+            <div class="nasuno-knobs" id="nasuno-knobs"></div>
+            <p class="hint">Raw controls override one stage. Leave a field blank to keep the knob value.</p>
+            <div class="nasuno-knobs" id="nasuno-raw"></div>
+          </div>
+        </details>
+        <label class="check">
+          <input id="strip-compare" type="checkbox" checked />
+          <span>Detect before and after</span>
         </label>
         <div class="actions">
-          <button class="ghost" id="strip-detect" type="button" disabled>Detect</button>
-          <button class="primary" id="strip-run" type="button" disabled>Strip metadata</button>
+          <button class="primary" id="strip-run" type="button" disabled>Strip</button>
         </div>
+        <section class="report" id="strip-report" hidden></section>
       </div>
       <aside class="dock">
-        <p class="dock-idle" id="strip-idle">Detections, removed tags, and the download show up here.</p>
+        <p class="dock-idle" id="strip-idle">Removed items and the download show up here.</p>
         <p class="status" id="strip-status" aria-live="polite"></p>
         <section class="result" id="strip-result" hidden>
-          <h2 id="strip-result-title">Metadata removed</h2>
+          <h2 id="strip-result-title">Stripped</h2>
           <p id="strip-summary"></p>
           <ul class="notes" id="strip-removed"></ul>
           <audio id="strip-player" controls></audio>
-          <p><a id="strip-download" download>Download now</a></p>
+          <p class="result-actions">
+            <a id="strip-download" download>Download now</a>
+            <button class="ghost" id="strip-reuse" type="button">Use this file</button>
+          </p>
         </section>
-        <p class="fine">Cleaning rewrites the file as a WAV. Detect stays on this computer.</p>
+        <p class="fine">Before and after checks stay on this computer.</p>
       </aside>
     </div>
   </div>
@@ -440,6 +486,7 @@ controls.addEventListener("click", (event) => {
 
 applyPreset("moderate");
 bindYoutubeSource("anonymize", chooseFile);
+bindDetect();
 bindStrip();
 bindSplit();
 bindPitch();
@@ -804,13 +851,176 @@ function showReady(message: { name: string; wav: ArrayBuffer; notes: string[]; l
   void player.play().catch(() => {});
 }
 
+async function showFileTags(target: HTMLElement, file: File, current: () => boolean) {
+  const bytes = await file.arrayBuffer();
+  if (!current()) return;
+  const marks = listFileMarks(bytes, file.name);
+  renderReport(target, [
+    {
+      title: "Tags",
+      lines: marks.tags.length ? marks.tags : ["No readable tags found"],
+    },
+  ]);
+}
+
+function renderStripReport(target: HTMLElement, diff: DiffLine[], sections: DetectSection[]) {
+  target.replaceChildren();
+  if (diff.length) paintDiff(target, diff);
+  for (const section of sections) target.append(reportSection(section));
+  target.hidden = diff.length === 0 && sections.length === 0;
+}
+
+function renderReport(target: HTMLElement, sections: DetectSection[]) {
+  target.replaceChildren();
+  for (const section of sections) target.append(reportSection(section));
+  target.hidden = sections.length === 0;
+}
+
+function reportSection(section: DetectSection): HTMLElement {
+  const block = document.createElement("section");
+  const heading = document.createElement("h3");
+  heading.textContent = section.title;
+  const list = document.createElement("ul");
+  for (const line of section.lines) {
+    const item = document.createElement("li");
+    item.textContent = line;
+    list.append(item);
+  }
+  block.append(heading, list);
+  return block;
+}
+
+function fileFromBytes(bytes: ArrayBuffer, fileName: string, mime: string): File {
+  return new File([bytes], fileName, { type: mime });
+}
+
+function removalLines(removed: string[], inputBytes: number, outputBytes: number, rewritten: boolean): string[] {
+  const lines = removed.length ? [...removed] : ["Nothing was removed."];
+  lines.push(`Input ${inputBytes} bytes, output ${outputBytes} bytes`);
+  if (rewritten) lines.push("The audio was rewritten, so container tags were discarded with the rewrite.");
+  else if (inputBytes === outputBytes && removed.length === 0) lines.push("The output file is the same size as the input.");
+  return lines;
+}
+
+function bindDetect() {
+  const detectDrop = byId("detect-drop");
+  const detectTitle = byId("detect-title");
+  const detectHint = byId("detect-hint");
+  const detectAction = byId("detect-action") as HTMLButtonElement;
+  const detectDownloadSource = byId("detect-source-download") as HTMLButtonElement;
+  const detectInput = byId("detect-file") as HTMLInputElement;
+  const detectMeta = byId("detect-meta");
+  const detectTags = byId("detect-tags");
+  let detectTagJob = 0;
+  const detectButton = byId("detect-run") as HTMLButtonElement;
+  const detectStatus = byId("detect-status");
+  const detectIdle = byId("detect-idle");
+  const detectReport = byId("detect-report");
+  let detectFile: File | null = null;
+
+  const setDetectBusy = (busy: boolean) => {
+    detectButton.disabled = busy || !detectFile;
+  };
+
+  const choose = (next: File) => {
+    const problem = fileProblem(next);
+    if (problem) {
+      detectMeta.textContent = problem;
+      detectMeta.className = "file-meta error";
+      return;
+    }
+    setSourceFile(next);
+  };
+
+  watchSource((next) => {
+    detectFile = next;
+    setDetectBusy(false);
+    detectReport.hidden = true;
+    detectReport.replaceChildren();
+    detectStatus.textContent = "";
+    detectIdle.hidden = false;
+    if (!next) {
+      detectDrop.classList.remove("ready");
+      detectTitle.textContent = "Drop a file here";
+      detectHint.textContent = "Checks the vocoder fakeprint, the Genuinote score, and file tags. Audio stays here.";
+      detectMeta.textContent = "";
+      detectMeta.className = "file-meta";
+      detectTags.hidden = true;
+      detectTags.replaceChildren();
+      paintDropActions(detectDownloadSource, detectAction, false);
+      return;
+    }
+    detectDrop.classList.add("ready");
+    detectTitle.textContent = next.name;
+    detectHint.textContent = `${(next.size / (1024 * 1024)).toFixed(1)} MB`;
+    const warning = sourceWarning(next);
+    detectMeta.textContent = warning;
+    detectMeta.className = warning ? "file-meta warn" : "file-meta";
+    paintDropActions(detectDownloadSource, detectAction, true);
+    const tagJob = ++detectTagJob;
+    void showFileTags(detectTags, next, () => tagJob === detectTagJob);
+  });
+  bindDropActions(detectDownloadSource, detectAction, () => detectInput.click());
+
+  detectDrop.addEventListener("click", (event) => {
+    if (event.target instanceof HTMLElement && event.target.closest(".drop-action")) return;
+    detectInput.click();
+  });
+  detectDrop.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      detectInput.click();
+    }
+  });
+  detectDrop.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    detectDrop.classList.add("hot");
+  });
+  detectDrop.addEventListener("dragleave", () => detectDrop.classList.remove("hot"));
+  detectDrop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    detectDrop.classList.remove("hot");
+    const next = event.dataTransfer?.files?.[0];
+    if (next) choose(next);
+  });
+  detectInput.addEventListener("change", () => {
+    const next = detectInput.files?.[0];
+    if (next) choose(next);
+  });
+  bindYoutubeSource("detect", choose);
+
+  detectButton.addEventListener("click", () => {
+    if (!detectFile) return;
+    const current = detectFile;
+    setDetectBusy(true);
+    detectIdle.hidden = true;
+    detectReport.hidden = true;
+    detectStatus.className = "status";
+    detectStatus.textContent = "Checking the audio…";
+    void (async () => {
+      const bytes = await current.arrayBuffer();
+      const result = await inspectAudio(bytes, current.name);
+      renderReport(detectReport, inspectSections(result));
+      detectStatus.textContent = inspectStatus(result);
+    })()
+      .catch((error) => {
+        detectReport.hidden = true;
+        detectStatus.className = "status error";
+        detectStatus.textContent = error instanceof Error ? error.message : "Could not detect this file.";
+      })
+      .finally(() => setDetectBusy(false));
+  });
+}
+
 function bindStrip() {
   const tabAnonymize = byId("tab-anonymize");
+  const tabDetect = byId("tab-detect");
   const tabStrip = byId("tab-strip");
   const tabSplit = byId("tab-split");
   const tabPitch = byId("tab-pitch");
   const tabDownload = byId("tab-download");
   const panelAnonymize = byId("panel-anonymize");
+  const panelDetect = byId("panel-detect");
   const panelStrip = byId("panel-strip");
   const panelSplit = byId("panel-split");
   const panelPitch = byId("panel-pitch");
@@ -822,8 +1032,9 @@ function bindStrip() {
   const stripDownloadSource = byId("strip-source-download") as HTMLButtonElement;
   const stripInput = byId("strip-file") as HTMLInputElement;
   const stripMeta = byId("strip-meta");
+  const stripTags = byId("strip-tags");
+  let stripTagJob = 0;
   const stripButton = byId("strip-run") as HTMLButtonElement;
-  const stripDetect = byId("strip-detect") as HTMLButtonElement;
   const stripStatus = byId("strip-status");
   const stripResult = byId("strip-result");
   const stripIdle = byId("strip-idle");
@@ -832,56 +1043,147 @@ function bindStrip() {
   const stripPlayer = byId("strip-player") as HTMLAudioElement;
   const stripDownload = byId("strip-download") as HTMLAnchorElement;
   const stripResultTitle = byId("strip-result-title");
+  const stripCompare = byId("strip-compare") as HTMLInputElement;
+  const stripReport = byId("strip-report");
+  const stripMode = byId("strip-mode");
   const stripModeHint = byId("strip-mode-hint");
-  const stripParanoidRow = byId("strip-paranoid-row");
-  const stripParanoid = byId("strip-paranoid") as HTMLInputElement;
-  const stripChoices = byId("panel-strip").querySelectorAll<HTMLButtonElement>("[data-clean]");
+  const nasunoPanel = byId("nasuno-panel");
+  const nasunoPresets = byId("nasuno-presets");
+  const nasunoBypass = byId("nasuno-bypass") as HTMLInputElement;
+  const nasunoKnobs = byId("nasuno-knobs");
+  const nasunoRaw = byId("nasuno-raw");
+  const stripAdvanced = byId("strip-advanced") as HTMLDetailsElement;
+  const stripReuse = byId("strip-reuse") as HTMLButtonElement;
+  let stripKind: StripMode = "signals";
+  let stripOutput: File | null = null;
+  let nasunoSettings = defaultNasunoSettings();
+
+  const paintNasuno = () => {
+    for (const button of nasunoPresets.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", button.dataset.preset === nasunoSettings.preset ? "true" : "false");
+    }
+    nasunoBypass.checked = nasunoSettings.bypass;
+    for (const knob of NASUNO_KNOBS) {
+      const input = nasunoKnobs.querySelector<HTMLInputElement>(`[data-knob="${knob.key}"]`);
+      if (input) input.value = String(nasunoSettings.params[knob.key]);
+    }
+    for (const control of NASUNO_RAW_CONTROLS) {
+      const input = nasunoRaw.querySelector<HTMLInputElement>(`[data-raw="${control.key}"]`);
+      if (!input) continue;
+      const value = nasunoSettings.raw[control.key];
+      input.value = value == null ? "" : String(value);
+    }
+  };
+
+  for (const preset of Object.keys(NASUNO_PRESETS) as Array<Exclude<NasunoPresetId, "custom">>) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.preset = preset;
+    button.textContent = NASUNO_PRESETS[preset].name;
+    nasunoPresets.append(button);
+  }
+  for (const knob of NASUNO_KNOBS) {
+    const label = document.createElement("label");
+    label.textContent = `${knob.label}${knob.unit ? ` (${knob.unit})` : ""}`;
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = String(knob.min);
+    input.max = String(knob.max);
+    input.step = String(knob.step);
+    input.dataset.knob = knob.key;
+    input.addEventListener("input", () => {
+      const value = Number(input.value);
+      if (!Number.isFinite(value)) return;
+      nasunoSettings = {
+        ...nasunoSettings,
+        preset: "custom",
+        params: { ...nasunoSettings.params, [knob.key]: value },
+      };
+      paintNasuno();
+    });
+    label.append(input);
+    nasunoKnobs.append(label);
+  }
+  for (const control of NASUNO_RAW_CONTROLS) {
+    const label = document.createElement("label");
+    label.textContent = `${control.label}${control.unit ? ` (${control.unit})` : ""}`;
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = String(control.min);
+    input.max = String(control.max);
+    input.step = String(control.step);
+    input.placeholder = "knob";
+    input.dataset.raw = control.key;
+    input.addEventListener("input", () => {
+      const raw = { ...nasunoSettings.raw };
+      if (input.value.trim() === "") delete raw[control.key as NasunoRawKey];
+      else {
+        const value = Number(input.value);
+        if (!Number.isFinite(value)) return;
+        raw[control.key] = value;
+      }
+      nasunoSettings = { ...nasunoSettings, preset: "custom", raw };
+      paintNasuno();
+    });
+    label.append(input);
+    nasunoRaw.append(label);
+  }
+  nasunoPresets.addEventListener("click", (event) => {
+    const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
+    const preset = button?.dataset.preset;
+    if (!preset || !(preset in NASUNO_PRESETS)) return;
+    nasunoSettings = nasunoSettingsFromPreset(preset as Exclude<NasunoPresetId, "custom">);
+    paintNasuno();
+  });
+  nasunoBypass.addEventListener("change", () => {
+    nasunoSettings = { ...nasunoSettings, preset: "custom", bypass: nasunoBypass.checked };
+    paintNasuno();
+  });
+  paintNasuno();
 
   const setStripBusy = (busy: boolean) => {
     stripButton.disabled = busy || !stripFile;
-    stripDetect.disabled = busy || !stripFile;
-    for (const button of stripChoices) button.disabled = busy;
+    stripCompare.disabled = busy;
+    nasunoBypass.disabled = busy;
+    for (const button of stripMode.querySelectorAll("button")) button.disabled = busy;
+    for (const button of nasunoPresets.querySelectorAll("button")) button.disabled = busy;
+    for (const input of nasunoPanel.querySelectorAll("input")) input.disabled = busy;
   };
 
-  const applyStripMode = (mode: "tags" | CleanMode) => {
-    stripMode = mode;
-    for (const button of stripChoices) {
-      button.setAttribute("aria-pressed", button.dataset.clean === mode ? "true" : "false");
+  const paintStripMode = () => {
+    for (const button of stripMode.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", button.dataset.mode === stripKind ? "true" : "false");
     }
-    const tagsOnly = mode === "tags";
-    stripParanoidRow.hidden = tagsOnly;
-    stripButton.textContent = tagsOnly ? "Strip metadata" : "Clean audio";
-    stripModeHint.textContent = tagsOnly
-      ? "Tags only keeps MP3, WAV, FLAC, and M4A audio frames."
-      : mode === "standard"
-        ? "Standard cleans spectral marks and statistical fingerprints."
-        : mode === "preserving"
-          ? "Preserving adds stealth DSP and tries to keep the sound closer."
-          : "Aggressive uses stronger cleaning and can change the sound more.";
+    stripAdvanced.hidden = stripKind !== "signals";
+    stripModeHint.textContent = stripKind === "signals"
+      ? "Rewrites a metadata-free WAV through the public NaSuno studio chain."
+      : "Keeps MP3, WAV, FLAC, and M4A audio frames and removes the tags around them.";
   };
+  stripMode.addEventListener("click", (event) => {
+    const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
+    const mode = button?.dataset.mode;
+    if (mode !== "tags" && mode !== "signals") return;
+    stripKind = mode;
+    paintStripMode();
+  });
+  paintStripMode();
 
-  for (const button of stripChoices) {
-    button.addEventListener("click", () => {
-      const mode = button.dataset.clean;
-      if (mode === "tags" || mode === "standard" || mode === "preserving" || mode === "aggressive") {
-        applyStripMode(mode);
-      }
-    });
-  }
-
-  const showTab = (name: "anonymize" | "strip" | "split" | "pitch" | "download") => {
+  const showTab = (name: "anonymize" | "detect" | "strip" | "split" | "pitch" | "download") => {
     panelAnonymize.hidden = name !== "anonymize";
+    panelDetect.hidden = name !== "detect";
     panelStrip.hidden = name !== "strip";
     panelSplit.hidden = name !== "split";
     panelPitch.hidden = name !== "pitch";
     panelDownload.hidden = name !== "download";
     tabAnonymize.setAttribute("aria-selected", name === "anonymize" ? "true" : "false");
+    tabDetect.setAttribute("aria-selected", name === "detect" ? "true" : "false");
     tabStrip.setAttribute("aria-selected", name === "strip" ? "true" : "false");
     tabSplit.setAttribute("aria-selected", name === "split" ? "true" : "false");
     tabPitch.setAttribute("aria-selected", name === "pitch" ? "true" : "false");
     tabDownload.setAttribute("aria-selected", name === "download" ? "true" : "false");
   };
   tabAnonymize.addEventListener("click", () => showTab("anonymize"));
+  tabDetect.addEventListener("click", () => showTab("detect"));
   tabStrip.addEventListener("click", () => showTab("strip"));
   tabSplit.addEventListener("click", () => showTab("split"));
   tabPitch.addEventListener("click", () => showTab("pitch"));
@@ -900,12 +1202,21 @@ function bindStrip() {
   watchSource((next) => {
     stripFile = next;
     setStripBusy(false);
+    if (next !== stripOutput) {
+      stripResult.hidden = true;
+      stripIdle.hidden = false;
+      stripStatus.textContent = "";
+      stripReport.hidden = true;
+      stripReport.replaceChildren();
+    }
     if (!next) {
       stripDrop.classList.remove("ready");
       stripTitle.textContent = "Drop a file here";
-      stripHint.textContent = "Detect marks, strip tags, or clean watermarks. Audio stays here.";
+      stripHint.textContent = "Strip watermarks and tags, then compare detection.";
       stripMeta.textContent = "";
       stripMeta.className = "file-meta";
+      stripTags.hidden = true;
+      stripTags.replaceChildren();
       paintDropActions(stripDownloadSource, stripAction, false);
       return;
     }
@@ -916,6 +1227,8 @@ function bindStrip() {
     stripMeta.textContent = warning;
     stripMeta.className = warning ? "file-meta warn" : "file-meta";
     paintDropActions(stripDownloadSource, stripAction, true);
+    const tagJob = ++stripTagJob;
+    void showFileTags(stripTags, next, () => tagJob === stripTagJob);
   });
   bindDropActions(stripDownloadSource, stripAction, () => stripInput.click());
 
@@ -968,137 +1281,70 @@ function bindStrip() {
     stripDownload.hidden = false;
     stripDownload.textContent = `Download now · ${fileName}`;
     stripPlayer.hidden = false;
+    stripOutput = fileFromBytes(bytes, fileName, mime);
     void stripPlayer.play().catch(() => {});
   };
 
-  const runPolez = async <T,>(
-    task: "detect" | "clean",
-    file: File,
-    extra: { mode?: CleanMode; paranoid?: boolean },
-  ): Promise<T> => {
-    const buffer = await file.arrayBuffer();
-    const decoded = await decodeForPolez(buffer, file.name);
-    const id = ++stripJob;
-    const fallback = async (): Promise<T> => {
-      if (task === "detect") {
-        return (await detectPcm(decoded.pcm, decoded.channels, decoded.sampleRate, buffer)) as T;
-      }
-      return (await cleanPcm(
-        decoded.pcm,
-        decoded.channels,
-        decoded.sampleRate,
-        file.name,
-        extra.mode ?? "standard",
-        extra.paranoid ?? false,
-      )) as T;
-    };
-    try {
-      stripWorker ??= new Worker(new URL("./polez-worker.ts", import.meta.url), { type: "module" });
-    } catch {
-      return fallback();
-    }
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        const worker = stripWorker!;
-        const onMessage = (event: MessageEvent) => {
-          if (event.data?.id !== id) return;
-          worker.removeEventListener("message", onMessage);
-          worker.removeEventListener("error", onError);
-          if (event.data.type === "error") reject(new Error(event.data.message));
-          else if (task === "detect") resolve(event.data.report as T);
-          else resolve(event.data.cleaned as T);
-        };
-        const onError = () => {
-          worker.removeEventListener("message", onMessage);
-          worker.removeEventListener("error", onError);
-          reject(new Error("worker-failed"));
-        };
-        worker.addEventListener("message", onMessage);
-        worker.addEventListener("error", onError);
-        worker.postMessage({
-          id,
-          task,
-          fileName: file.name,
-          pcm: decoded.pcm,
-          channels: decoded.channels,
-          sampleRate: decoded.sampleRate,
-          fileBuffer: buffer,
-          mode: extra.mode,
-          paranoid: extra.paranoid ?? false,
-        });
-      });
-    } catch (error) {
-      if (error instanceof Error && error.message === "worker-failed") {
-        stripWorker?.terminate();
-        stripWorker = null;
-        return fallback();
-      }
-      throw error;
-    }
-  };
-
-  stripDetect.addEventListener("click", () => {
-    if (!stripFile) return;
-    const current = stripFile;
-    setStripBusy(true);
-    stripResult.hidden = true;
-    stripIdle.hidden = true;
+  stripReuse.addEventListener("click", () => {
+    if (!stripOutput) return;
+    setSourceFile(stripOutput);
     stripStatus.className = "status";
-    stripStatus.textContent = "Detecting marks…";
-    void runPolez<PolezDetectReport>("detect", current, {})
-      .then((report) => {
-        const notes = detectNotes(report);
-        showStripNotes(
-          "Detection",
-          report.watermark.watermark_count
-            ? "Polez flagged watermark-like patterns. Treat heuristic hits as clues, not proof."
-            : "No watermark method crossed its detection threshold.",
-          notes,
-        );
-        stripPlayer.hidden = true;
-        stripDownload.hidden = true;
-        stripStatus.textContent = "Detection finished.";
-      })
-      .catch((error) => {
-        stripResult.hidden = true;
-        stripStatus.className = "status error";
-        stripStatus.textContent = error instanceof Error ? error.message : "Could not detect this file.";
-      })
-      .finally(() => setStripBusy(false));
+    stripStatus.textContent = "The stripped file is loaded for the next pass.";
   });
 
   stripButton.addEventListener("click", () => {
     if (!stripFile) return;
     const current = stripFile;
+    const compare = stripCompare.checked;
+    const mode = stripKind;
     setStripBusy(true);
     stripResult.hidden = true;
+    stripReport.hidden = true;
     stripIdle.hidden = true;
     stripStatus.className = "status";
-    stripStatus.textContent = stripMode === "tags" ? "Removing tags…" : "Cleaning audio…";
-    void current.arrayBuffer().then(async (buffer) => {
+    void (async () => {
       try {
-        if (stripMode === "tags") {
-          const cleaned = await stripMetadata(buffer, current.name);
-          showStripAudio(cleaned.bytes, cleaned.mime, cleaned.fileName);
-          showStripNotes("Metadata removed", stripSummaryText(cleaned.removed.length, cleaned.rewritten), cleaned.removed);
-          stripStatus.textContent = "Metadata removed.";
-          return;
+        let before = null as Awaited<ReturnType<typeof inspectAudio>> | null;
+        if (compare) {
+          stripStatus.textContent = "Detecting before strip…";
+          const beforeBytes = await current.arrayBuffer();
+          before = await inspectAudio(beforeBytes, current.name);
         }
-        const cleaned = await runPolez<PolezCleanResult>("clean", current, {
-          mode: stripMode,
-          paranoid: stripParanoid.checked,
-        });
-        showStripAudio(cleaned.bytes, "audio/wav", cleaned.fileName);
-        showStripNotes("Audio cleaned", "Watermark and fingerprint cleaning finished on this computer.", cleanNotes(cleaned.report));
-        stripStatus.textContent = "Audio cleaned.";
+        stripStatus.textContent = mode === "signals" ? "Stripping watermarks and tags…" : "Removing tags…";
+        const sections: DetectSection[] = [];
+
+        const buffer = await current.arrayBuffer();
+        const cleaned = await stripAudio(buffer, current.name, mode, nasunoSettings);
+        const output = fileFromBytes(cleaned.bytes, cleaned.fileName, cleaned.mime);
+        const removed = mode === "signals"
+          ? signalStripLines(cleaned.removed, buffer.byteLength, cleaned.bytes.byteLength)
+          : removalLines(cleaned.removed, buffer.byteLength, cleaned.bytes.byteLength, cleaned.rewritten);
+        const summary = mode === "signals"
+          ? "Tags were discarded and the audio was rewritten through the public NaSuno studio chain."
+          : stripSummaryText(cleaned.removed.length, cleaned.rewritten);
+        showStripAudio(cleaned.bytes, cleaned.mime, cleaned.fileName);
+
+        sections.push({ title: mode === "signals" ? "Stripped" : "Removed", lines: removed });
+        if (cleaned.stages.length) sections.push({ title: "Signal chain", lines: cleaned.stages });
+        let diff: DiffLine[] = [];
+        if (compare) {
+          stripStatus.textContent = "Detecting after strip…";
+          const afterBytes = await output.arrayBuffer();
+          const after = await inspectAudio(afterBytes, output.name);
+          if (before) diff = inspectDiff(before, after);
+        }
+        renderStripReport(stripReport, diff, sections);
+        showStripNotes(mode === "signals" ? "Watermarks and tags stripped" : "Metadata removed", summary, removed);
+        stripStatus.textContent = mode === "signals" ? "Watermarks and tags stripped." : "Metadata removed.";
       } catch (error) {
         stripResult.hidden = true;
+        stripReport.hidden = true;
         stripStatus.className = "status error";
         stripStatus.textContent = error instanceof Error ? error.message : "Could not strip this file.";
       } finally {
         setStripBusy(false);
       }
-    });
+    })();
   });
 }
 
@@ -1798,6 +2044,13 @@ function fileProblem(next: File): string | null {
   }
   if (next.size > MAX_FILE_BYTES) return "File too large. Files above 250 MB are refused.";
   return null;
+}
+
+function signalStripLines(removed: string[], inputBytes: number, outputBytes: number): string[] {
+  const lines = removed.length ? [...removed] : ["No metadata tags were found."];
+  lines.push("Audio rewritten through the public NaSuno studio chain.");
+  lines.push(`Input ${inputBytes} bytes, output ${outputBytes} bytes`);
+  return lines;
 }
 
 function stripSummaryText(removed: number, rewritten: boolean): string {

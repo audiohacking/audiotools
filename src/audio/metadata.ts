@@ -42,6 +42,31 @@ export async function stripMetadata(fileBytes: ArrayBuffer, fileName: string): P
   };
 }
 
+export interface FileMarks {
+  tags: string[];
+  markers: string[];
+}
+
+const NAME_MARKERS: Array<{ needle: string; label: string }> = [
+  { needle: "SUNO", label: "SUNO" },
+  { needle: "Suno", label: "Suno" },
+  { needle: "UDIO", label: "UDIO" },
+  { needle: "Udio", label: "Udio" },
+  { needle: "AudioCraft", label: "AudioCraft" },
+  { needle: "MusicGen", label: "MusicGen" },
+  { needle: "Stable Audio", label: "Stable Audio" },
+];
+
+export function listFileMarks(fileBytes: ArrayBuffer, fileName: string): FileMarks {
+  const bytes = new Uint8Array(fileBytes);
+  const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
+  const stripped = stripKnownContainer(bytes, extension);
+  return {
+    tags: stripped?.removed.length ? stripped.removed : looseTags(bytes),
+    markers: findNameMarkers(bytes),
+  };
+}
+
 export function stripKnownContainer(bytes: Uint8Array, extension: string): ContainerStrip | null {
   if (isWav(bytes)) return { ...stripWav(bytes), extension: "wav", mime: "audio/wav" };
   if (isFlac(bytes)) return { ...stripFlac(bytes), extension: "flac", mime: "audio/flac" };
@@ -69,7 +94,8 @@ function stripMp3(bytes: Uint8Array): { bytes: Uint8Array; removed: string[] } {
   }
   const ape = apeLength(bytes, start, end);
   if (ape) {
-    removed.push("APEv2 tag");
+    const apeStart = ape.fromStart ? start : end - ape.length;
+    removed.push(...describeApe(bytes.subarray(apeStart, apeStart + ape.length)));
     if (ape.fromStart) start += ape.length;
     else end -= ape.length;
   }
@@ -303,40 +329,209 @@ function readMp4Text(bytes: Uint8Array, atom: Atom): string {
 }
 
 function describeId3v2(tag: Uint8Array): string[] {
-  if (tag.length < 10 || tag[3] === 2) return ["ID3v2 tag"];
+  if (tag.length < 10) return ["ID3v2 tag"];
   const version = tag[3];
-  const view = new DataView(tag.buffer, tag.byteOffset, tag.byteLength);
+  const body = readableId3Body(tag);
+  const lines = version === 2 ? readId3v22(body) : readId3v23(body, version);
+  return lines.length > 0 ? lines : ["ID3v2 tag"];
+}
+
+function readableId3Body(tag: Uint8Array): Uint8Array {
   let offset = 10;
+  if (tag[5] & 0x40) {
+    const size = syncsafe(tag, 10);
+    if (size != null) offset = tag[3] >= 4 ? 10 + size : 14 + size;
+  }
+  const end = tag[5] & 0x10 ? Math.max(offset, tag.length - 10) : tag.length;
+  const body = tag.subarray(Math.min(offset, tag.length), Math.min(end, tag.length));
+  return tag[5] & 0x80 ? unsyncId3(body) : body;
+}
+
+function unsyncId3(bytes: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  for (let index = 0; index < bytes.length; index += 1) {
+    out.push(bytes[index]);
+    if (bytes[index] === 0xff && bytes[index + 1] === 0x00) index += 1;
+  }
+  return Uint8Array.from(out);
+}
+
+function readId3v23(tag: Uint8Array, version: number): string[] {
+  const view = new DataView(tag.buffer, tag.byteOffset, tag.byteLength);
   const lines: string[] = [];
-  const names: Record<string, string> = {
-    TIT2: "title",
-    TPE1: "artist",
-    TPE2: "album artist",
-    TALB: "album",
-    TCON: "genre",
-    TYER: "year",
-    TDRC: "year",
-    COMM: "comment",
-    TXXX: "text",
-    USLT: "lyrics",
-    TPUB: "publisher",
-    TCOP: "copyright",
-    TCOM: "composer",
-  };
+  let offset = 0;
   while (offset + 10 <= tag.length) {
     const id = ascii(tag, offset, 4);
     if (!/^[A-Z0-9]{4}$/.test(id)) break;
     const size = version >= 4 ? syncsafe(tag, offset + 4) : view.getUint32(offset + 4);
     if (size == null || offset + 10 + size > tag.length) break;
-    const body = tag.subarray(offset + 10, offset + 10 + size);
-    const label = names[id];
-    if (label) {
-      const text = decodeId3Text(id, body);
-      lines.push(text ? `ID3 ${label}: ${text}` : `ID3 ${label}`);
-    }
+    lines.push(id3Line(id, tag.subarray(offset + 10, offset + 10 + size)));
     offset += 10 + size;
   }
-  return lines.length > 0 ? lines : ["ID3v2 tag"];
+  return lines;
+}
+
+function readId3v22(tag: Uint8Array): string[] {
+  const lines: string[] = [];
+  let offset = 0;
+  while (offset + 6 <= tag.length) {
+    const id = ascii(tag, offset, 3);
+    if (!/^[A-Z0-9]{3}$/.test(id)) break;
+    const size = (tag[offset + 3] << 16) | (tag[offset + 4] << 8) | tag[offset + 5];
+    if (offset + 6 + size > tag.length) break;
+    lines.push(id3Line(id, tag.subarray(offset + 6, offset + 6 + size)));
+    offset += 6 + size;
+  }
+  return lines;
+}
+
+function id3Line(id: string, body: Uint8Array): string {
+  const names: Record<string, string> = {
+    TIT2: "title",
+    TT2: "title",
+    TPE1: "artist",
+    TP1: "artist",
+    TPE2: "album artist",
+    TP2: "album artist",
+    TALB: "album",
+    TAL: "album",
+    TCON: "genre",
+    TCO: "genre",
+    TYER: "year",
+    TYE: "year",
+    TDRC: "year",
+    COMM: "comment",
+    COM: "comment",
+    USLT: "lyrics",
+    ULT: "lyrics",
+    TPUB: "publisher",
+    TPB: "publisher",
+    TCOP: "copyright",
+    TCR: "copyright",
+    TCOM: "composer",
+    TCM: "composer",
+    TBPM: "BPM",
+    TBP: "BPM",
+    TLEN: "length",
+    TLE: "length",
+    TENC: "encoded by",
+    TEN: "encoded by",
+    TSSE: "encoder",
+    TSS: "encoder",
+    TEXT: "lyricist",
+    TXT: "lyricist",
+    TLAN: "language",
+    TLA: "language",
+    APIC: "picture",
+    PIC: "picture",
+  };
+  const label = names[id] ?? id;
+  if (id === "APIC" || id === "PIC") {
+    const text = pictureText(id, body);
+    return text ? `ID3 picture: ${text}` : "ID3 picture";
+  }
+  if (id === "TXXX" || id === "TXX" || id === "WXXX" || id === "WXX") {
+    const parsed = decodeUserFrame(body);
+    return parsed ? `ID3 ${id} ${parsed}` : `ID3 ${id}`;
+  }
+  const text = decodeId3Text(id, body);
+  return text ? `ID3 ${label}: ${text}` : `ID3 ${label}`;
+}
+
+function pictureText(id: string, body: Uint8Array): string {
+  if (body.length < 4) return "";
+  const encoding = body[0];
+  let offset = 1;
+  if (id === "PIC") offset = 4;
+  else {
+    while (offset < body.length && body[offset] !== 0) offset += 1;
+    offset += 1;
+  }
+  if (offset >= body.length) return "";
+  offset += 1;
+  const text = body.subarray(offset);
+  const zero = encoding === 1 || encoding === 2 ? indexOfDoubleZero(text) : text.indexOf(0);
+  const slice = zero >= 0 ? text.subarray(0, zero) : text.subarray(0, Math.min(text.length, 80));
+  return decodeEncoded(slice, encoding);
+}
+
+function describeApe(tag: Uint8Array): string[] {
+  if (tag.length < 32) return ["APEv2 tag"];
+  const view = new DataView(tag.buffer, tag.byteOffset, tag.byteLength);
+  const header = ascii(tag, 0, 8) === "APETAGEX" && (view.getUint32(20, true) & 0x80000000) !== 0 ? 32 : 0;
+  const footerAt = tag.length - 32;
+  const count = view.getUint32(footerAt + 16, true);
+  const lines: string[] = [];
+  let offset = header;
+  for (let index = 0; index < count && offset + 8 < footerAt; index += 1) {
+    const size = view.getUint32(offset, true);
+    const flags = view.getUint32(offset + 4, true);
+    offset += 8;
+    const keyEnd = tag.indexOf(0, offset);
+    if (keyEnd < 0 || keyEnd >= footerAt) break;
+    const key = utf8(tag.subarray(offset, keyEnd)).trim();
+    offset = keyEnd + 1;
+    if (offset + size > footerAt) break;
+    const valueBytes = tag.subarray(offset, offset + size);
+    offset += size;
+    const text = (flags & 0x6) === 0 ? utf8(valueBytes).replace(/\0/g, "").trim() : "";
+    lines.push(text ? `APE ${key}: ${text}` : `APE ${key || "item"}`);
+  }
+  return lines.length > 0 ? lines : ["APEv2 tag"];
+}
+
+function looseTags(bytes: Uint8Array): string[] {
+  const opus = indexOfBytes(bytes, asciiBytes("OpusTags"));
+  if (opus >= 0) return vorbisComments(bytes.subarray(opus + 8), "Opus");
+  const vorbis = indexOfBytes(bytes, Uint8Array.from([0x03, ...asciiBytes("vorbis")]));
+  if (vorbis >= 0) return vorbisComments(bytes.subarray(vorbis + 7), "Vorbis");
+  return [];
+}
+
+function vorbisComments(body: Uint8Array, kind: string): string[] {
+  if (body.length < 8) return [];
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  let offset = 4 + view.getUint32(0, true);
+  if (offset + 4 > body.length) return [];
+  const count = view.getUint32(offset, true);
+  offset += 4;
+  const lines: string[] = [];
+  for (let index = 0; index < count && offset + 4 <= body.length; index += 1) {
+    const size = view.getUint32(offset, true);
+    offset += 4;
+    if (offset + size > body.length) break;
+    const text = utf8(body.subarray(offset, offset + size)).trim();
+    if (text) lines.push(`${kind} ${text}`);
+    offset += size;
+  }
+  return lines;
+}
+
+function indexOfBytes(bytes: Uint8Array, needle: Uint8Array): number {
+  outer: for (let offset = 0; offset + needle.length <= bytes.length; offset += 1) {
+    for (let index = 0; index < needle.length; index += 1) {
+      if (bytes[offset + index] !== needle[index]) continue outer;
+    }
+    return offset;
+  }
+  return -1;
+}
+
+function decodeUserFrame(body: Uint8Array): string {
+  if (body.length < 2) return "";
+  const encoding = body[0];
+  const text = body.subarray(1);
+  const zero = encoding === 1 || encoding === 2 ? indexOfDoubleZero(text) : text.indexOf(0);
+  if (zero < 0) return decodeEncoded(text, encoding);
+  const key = decodeEncoded(text.subarray(0, zero), encoding);
+  const value = decodeEncoded(text.subarray(zero + (encoding === 1 || encoding === 2 ? 2 : 1)), encoding);
+  if (key && value) return `${key}: ${value}`;
+  return key || value;
+}
+
+function decodeEncoded(bytes: Uint8Array, encoding: number): string {
+  if (encoding === 1 || encoding === 2) return utf16(bytes, encoding === 1).replace(/\0/g, "").trim();
+  return utf8(bytes).replace(/\0/g, "").trim();
 }
 
 function decodeId3Text(id: string, body: Uint8Array): string {
@@ -476,6 +671,29 @@ function ascii(bytes: Uint8Array, offset: number, length: number): string {
     text += String.fromCharCode(bytes[offset + index]);
   }
   return text;
+}
+
+function findNameMarkers(bytes: Uint8Array): string[] {
+  const found: string[] = [];
+  for (const marker of NAME_MARKERS) {
+    const needle = asciiBytes(marker.needle);
+    let hits = 0;
+    outer: for (let offset = 0; offset + needle.length <= bytes.length; offset += 1) {
+      for (let index = 0; index < needle.length; index += 1) {
+        if (bytes[offset + index] !== needle[index]) continue outer;
+      }
+      hits += 1;
+    }
+    if (hits === 1) found.push(`${marker.label} name marker`);
+    else if (hits > 1) found.push(`${marker.label} name marker · ${hits} hits`);
+  }
+  return found;
+}
+
+function asciiBytes(text: string): Uint8Array {
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < text.length; index += 1) bytes[index] = text.charCodeAt(index);
+  return bytes;
 }
 
 function writeAscii(bytes: Uint8Array, offset: number, text: string) {

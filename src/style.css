@@ -354,8 +354,48 @@ input[type="url"] {
 .result p { margin: 0; color: var(--muted); font-size: 0.88rem; }
 .result audio { width: 100%; display: block; margin: 10px 0; }
 .result a { color: var(--accent); font-weight: 600; }
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+}
+.result-actions .ghost {
+  width: auto;
+  padding: 6px 10px;
+}
 .notes { color: var(--ok); padding-left: 18px; margin: 8px 0 0; font-size: 0.82rem; }
 .notes:empty { display: none; }
+
+.file-tags { margin-top: 10px; }
+.report { margin-top: 14px; }
+.report section + section { margin-top: 12px; }
+.report h3 { margin: 0 0 4px; font-size: 0.92rem; font-weight: 600; }
+.report ul { margin: 0; padding-left: 18px; color: var(--text); font-size: 0.84rem; }
+.report li + li { margin-top: 2px; }
+.diff-body {
+  margin: 6px 0 0;
+  padding: 8px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0e0d0c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+.diff-line {
+  display: block;
+  padding: 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff-file-old { color: #f0b4aa; font-weight: 600; }
+.diff-file-new { color: #b7e0a4; font-weight: 600; }
+.diff-hunk { color: #8ec4e6; background: #172430; }
+.diff-del { color: #ffc2b8; background: #3d1f1c; }
+.diff-add { color: #c6ebb4; background: #1b3118; }
+.diff-context { color: #c8bfb4; }
 .error { color: var(--danger); }
 
 .dock-idle { margin: 0; font-size: 0.92rem; color: var(--muted); }
@@ -402,6 +442,28 @@ input[type="url"] {
 }
 
 .choices button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+#strip-advanced .hint { margin-top: 10px; }
+
+.nasuno-knobs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+
+.nasuno-knobs label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.nasuno-knobs input { width: 100%; }
+
+@media (max-width: 720px) {
+  .nasuno-knobs { grid-template-columns: 1fr; }
+}
 
 .stems { margin-top: 14px; }
 
